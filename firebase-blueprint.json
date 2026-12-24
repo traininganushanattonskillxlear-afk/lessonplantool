@@ -1,0 +1,338 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user account and role assignment for RBAC.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "teacher", "student"] },
+        "classId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "ClassLevel": {
+      "title": "Class Level",
+      "description": "School grade level from Class 4 through Class 9.",
+      "type": "object",
+      "properties": {
+        "className": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "gradeNumber": { "type": "integer" },
+        "difficultyTier": { "type": "string", "maxLength": 80 },
+        "ageRange": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 400 },
+        "isActive": { "type": "boolean" },
+        "orderIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["className", "gradeNumber", "difficultyTier", "isActive", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject linked to a class level.",
+      "type": "object",
+      "properties": {
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 24 },
+        "description": { "type": "string", "maxLength": 400 },
+        "isActive": { "type": "boolean" },
+        "orderIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["subjectName", "classId", "isActive", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "Syllabus": {
+      "title": "Syllabus",
+      "description": "Uploaded syllabus source metadata and AI-extracted academic overview.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "board": { "type": "string", "maxLength": 80 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileType": { "type": "string", "maxLength": 32 },
+        "extractedSummary": { "type": "string", "maxLength": 5000 },
+        "extractedContent": { "type": "string", "maxLength": 60000 },
+        "totalChapters": { "type": "integer" },
+        "totalTopics": { "type": "integer" },
+        "totalDays": { "type": "integer" },
+        "teachingHoursPerWeek": { "type": "integer" },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["analyzed", "draft", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "subjectId", "academicYear", "fileName", "fileType", "uploadedBy", "status", "createdAt", "updatedAt"]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "Structured syllabus chapter with objectives, outcomes, and pacing.",
+      "type": "object",
+      "properties": {
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "chapterNumber": { "type": "integer" },
+        "chapterName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "learningObjectives": { "type": "array" },
+        "expectedOutcomes": { "type": "array" },
+        "prerequisites": { "type": "string", "maxLength": 400 },
+        "difficulty": { "type": "string", "maxLength": 40 },
+        "estimatedDays": { "type": "integer" },
+        "orderIndex": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["syllabusId", "classId", "subjectId", "chapterNumber", "chapterName", "orderIndex", "isActive", "createdAt", "updatedAt"]
+    },
+    "Topic": {
+      "title": "Topic",
+      "description": "Topic and subtopics inside a syllabus chapter.",
+      "type": "object",
+      "properties": {
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "topicName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subtopics": { "type": "array" },
+        "orderIndex": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chapterId", "syllabusId", "classId", "subjectId", "topicName", "subtopics", "orderIndex", "isActive", "createdAt", "updatedAt"]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Daily story-first theory lesson aligned to a syllabus topic.",
+      "type": "object",
+      "properties": {
+        "syllabusId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "chapterName": { "type": "string", "maxLength": 180 },
+        "chapterNumber": { "type": "integer" },
+        "topicId": { "type": "string", "maxLength": 128 },
+        "topicName": { "type": "string", "maxLength": 200 },
+        "subtopic": { "type": "string", "maxLength": 240 },
+        "dayNumber": { "type": "integer" },
+        "scheduledDate": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "learningObjective": { "type": "string", "maxLength": 600 },
+        "hook": { "type": "string", "maxLength": 1200 },
+        "story": { "type": "string", "maxLength": 3000 },
+        "thinkingQuestion": { "type": "string", "maxLength": 600 },
+        "conceptIntro": { "type": "string", "maxLength": 1200 },
+        "definition": { "type": "string", "maxLength": 1200 },
+        "simplerExplanation": { "type": "string", "maxLength": 1500 },
+        "detailedExplanation": { "type": "string", "maxLength": 12000 },
+        "keyFeatures": { "type": "array" },
+        "examples": { "type": "array" },
+        "analogy": { "type": "string", "maxLength": 1500 },
+        "applications": { "type": "array" },
+        "misconceptions": { "type": "array" },
+        "keyTerms": { "type": "array" },
+        "takeaways": { "type": "array" },
+        "recap": { "type": "array" },
+        "thinkAboutIt": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "generating", "ready", "published", "updated"] },
+        "pptStatus": { "type": "string", "enum": ["pending", "ready"] },
+        "videoStatus": { "type": "string", "enum": ["pending", "ready"] },
+        "assignmentStatus": { "type": "string", "enum": ["pending", "ready"] },
+        "versionNumber": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "qualityReport": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "subjectId", "chapterId", "dayNumber", "title", "status", "versionNumber", "createdAt", "updatedAt"]
+    },
+    "LessonVersion": {
+      "title": "Lesson Version",
+      "description": "Immutable snapshot for version history tracking.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "versionNumber": { "type": "integer" },
+        "label": { "type": "string", "maxLength": 120 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 200 },
+        "definition": { "type": "string", "maxLength": 1200 },
+        "hook": { "type": "string", "maxLength": 1200 },
+        "story": { "type": "string", "maxLength": 3000 },
+        "detailedExplanation": { "type": "string", "maxLength": 12000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "versionNumber", "label", "authorId", "createdAt"]
+    },
+    "PptContent": {
+      "title": "PPT Content",
+      "description": "Structured 14-slide presentation deck matching a daily lesson.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["ready", "published", "draft"] },
+        "slides": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "classId", "status", "slides", "updatedAt"]
+    },
+    "VideoContent": {
+      "title": "Video Content",
+      "description": "Future-ready video script structure aligned to the daily lesson flow.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "durationMinutes": { "type": "number" },
+        "voiceoverTone": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["ready", "published", "draft"] },
+        "scenes": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "classId", "durationMinutes", "status", "scenes", "updatedAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Student-safe daily assignment without answer key.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["ready", "published", "draft"] },
+        "difficulty": { "type": "string", "maxLength": 40 },
+        "remember": { "type": "array" },
+        "understand": { "type": "array" },
+        "apply": { "type": "array" },
+        "think": { "type": "array" },
+        "creativeActivity": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "classId", "status", "difficulty", "remember", "understand", "apply", "think", "creativeActivity", "updatedAt"]
+    },
+    "AnswerKey": {
+      "title": "Answer Key",
+      "description": "Teacher/Admin-only answer key isolated from student access.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "answers": { "type": "array" },
+        "gradingNotes": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "answers", "updatedAt"]
+    },
+    "StudentProgress": {
+      "title": "Student Progress",
+      "description": "Cross-device learning progress for a student and lesson.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "dayNumber": { "type": "integer" },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "completed"] },
+        "theoryCompleted": { "type": "boolean" },
+        "pptViewed": { "type": "boolean" },
+        "assignmentSubmitted": { "type": "boolean" },
+        "bookmarked": { "type": "boolean" },
+        "assignmentResponses": { "type": "object" },
+        "score": { "type": "number" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "lessonId", "classId", "subjectId", "status", "theoryCompleted", "pptViewed", "assignmentSubmitted", "bookmarked", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Append-only log of staff actions across curriculum and content.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorName", "action", "targetType", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles with role-based access control."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassLevel" },
+      "description": "Active class levels (Classes 4–9 and admin additions)."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Subjects organized under each class level."
+    },
+    "/syllabi/{syllabusId}": {
+      "schema": { "$ref": "#/entities/Syllabus" },
+      "description": "Uploaded syllabi and extracted academic structure (staff only)."
+    },
+    "/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/Chapter" },
+      "description": "Chapters extracted from uploaded syllabi."
+    },
+    "/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/Topic" },
+      "description": "Topics and subtopics inside each chapter."
+    },
+    "/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/Lesson" },
+      "description": "Daily theory lessons following the 13-step real-life-first flow."
+    },
+    "/lessons/{lessonId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/LessonVersion" },
+      "description": "Immutable lesson version snapshots for version history."
+    },
+    "/ppt_content/{lessonId}": {
+      "schema": { "$ref": "#/entities/PptContent" },
+      "description": "Structured PPT slide decks paired with lessons."
+    },
+    "/video_content/{lessonId}": {
+      "schema": { "$ref": "#/entities/VideoContent" },
+      "description": "Structured video script blueprints paired with lessons."
+    },
+    "/assignments/{lessonId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Student-safe daily assignments (without answer keys)."
+    },
+    "/answer_keys/{lessonId}": {
+      "schema": { "$ref": "#/entities/AnswerKey" },
+      "description": "Teacher/Admin-only answer keys hidden from students."
+    },
+    "/student_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/StudentProgress" },
+      "description": "Per-student, per-lesson progress synced across devices."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only staff action audit logs."
+    }
+  }
+}

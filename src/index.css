@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-navy-950: #06102E;
+  --color-navy-900: #0B1B4A;
+  --color-navy-800: #132866;
+  --color-navy-700: #1D3A8A;
+  --color-skill-sky: #0284C7;
+  --color-skill-cyan: #00A8E8;
+  --color-junior-coral: #F15A29;
+  --color-junior-green: #65A30D;
+  --color-junior-amber: #D97706;
+  --color-junior-sun: #FBB03B;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Smooth focus rings for keyboard navigation */
+*:focus-visible {
+  outline: 2px solid #0284C7;
+  outline-offset: 2px;
+}
+
+/* Print layout for crisp lesson/assignment printing */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

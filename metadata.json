@@ -1,0 +1,6 @@
+{
+  "name": "NATTON SkillX Junior",
+  "description": "AI-powered day-wise learning curriculum platform for Classes 4–9 featuring syllabus analysis, story-first theory lessons, PPT slide decks, video scripts, assignments, and multi-device progress tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
