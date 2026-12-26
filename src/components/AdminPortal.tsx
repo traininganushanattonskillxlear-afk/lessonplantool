@@ -38,6 +38,7 @@ import {
   saveLesson,
   saveSubject,
   saveVideoContent,
+  saveWeeklyWorksheet,
 } from '../lib/curriculumService.ts';
 import { seedStarterCurriculum } from '../lib/seedData.ts';
 import type {
@@ -114,7 +115,7 @@ export function AdminPortal({
   const [filterClassId, setFilterClassId] = useState(savedAdmin.filterClassId || 'all');
   const [filterStatus, setFilterStatus] = useState(savedAdmin.filterStatus || 'all');
   const [previewLessonId, setPreviewLessonId] = useState<string | null>(savedAdmin.previewLessonId || null);
-  const [previewLessonTab, setPreviewLessonTab] = useState<LessonViewerTab>(savedAdmin.previewLessonTab || 'theory');
+  const [previewLessonTab, setPreviewLessonTab] = useState<LessonViewerTab>(savedAdmin.previewLessonTab || 'all');
   const [editingLesson, setEditingLesson] = useState<Lesson | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [batchPreparing, setBatchPreparing] = useState(false);
@@ -296,7 +297,7 @@ export function AdminPortal({
       setFilterStatus('all');
       if (result.firstLessonId) {
         setPreviewLessonId(result.firstLessonId);
-        setPreviewLessonTab('theory');
+        setPreviewLessonTab('all');
       }
       onChangeNav('daily_content');
       setNotice('Syllabus saved permanently! Opened Day 1 — Theory, Practical, Quiz, Video Script & Assignment are ready.');
@@ -431,8 +432,14 @@ export function AdminPortal({
         weekLabel,
         lessons: selected,
       });
+      await saveWeeklyWorksheet({
+        lessonId: selected[0].id,
+        classId: selected[0].classId,
+        status: selected[0].status === 'published' ? 'published' : 'ready',
+        worksheet,
+      });
       await downloadWeeklyWorksheetPdf(worksheet, clsName, subName);
-      setNotice(`Downloaded questions-only Sunday Weekly PDF (${worksheet.weekLabel})!`);
+      setNotice(`Saved to cloud & downloaded questions-only Sunday Weekly PDF (${worksheet.weekLabel})!`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to generate Sunday Weekly PDF.');
     } finally {
@@ -479,27 +486,30 @@ export function AdminPortal({
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { label: 'Total Classes', val: classes.length },
-              { label: 'Total Subjects', val: subjects.length },
-              { label: 'Chapters', val: chapters.length },
-              { label: 'Topics', val: topics.length },
-              { label: 'Total Lessons', val: lessons.length },
-              { label: 'Published Lessons', val: publishedCount },
-              { label: 'Draft Lessons', val: draftCount },
-              { label: 'Assignments Ready', val: assignmentReadyCount },
-              { label: 'Students', val: students.length },
-              { label: 'Teachers & Admins', val: teachers.length },
-              { label: 'Uploaded Syllabi', val: syllabi.length },
-              { label: 'Lesson Completion', val: `${completionPct}%` },
+              { label: 'Total Classes', val: classes.length, dot: 'bg-[#0B1B4A]' },
+              { label: 'Total Subjects', val: subjects.length, dot: 'bg-[#00A8E8]' },
+              { label: 'Chapters', val: chapters.length, dot: 'bg-[#F15A29]' },
+              { label: 'Topics', val: topics.length, dot: 'bg-[#7CB518]' },
+              { label: 'Total Lessons', val: lessons.length, dot: 'bg-[#0B1B4A]' },
+              { label: 'Published Lessons', val: publishedCount, dot: 'bg-[#7CB518]' },
+              { label: 'Draft Lessons', val: draftCount, dot: 'bg-[#FBB03B]' },
+              { label: 'Assignments Ready', val: assignmentReadyCount, dot: 'bg-[#00A8E8]' },
+              { label: 'Students', val: students.length, dot: 'bg-[#0284C7]' },
+              { label: 'Teachers & Admins', val: teachers.length, dot: 'bg-[#F15A29]' },
+              { label: 'Uploaded Syllabi', val: syllabi.length, dot: 'bg-[#0B1B4A]' },
+              { label: 'Lesson Completion', val: `${completionPct}%`, dot: 'bg-[#7CB518]' },
             ].map((kpi) => (
-              <div key={kpi.label} className="bg-white border border-slate-200 rounded-xl p-5">
-                <div className="text-xs text-slate-500 mb-1">{kpi.label}</div>
-                <div className="font-display text-2xl font-bold text-[#0B1B4A] tabular-nums">{kpi.val}</div>
+              <div key={kpi.label} className="bg-white border border-slate-200/80 rounded-xl overflow-hidden">
+                <div className={`h-1 w-full ${kpi.dot}`} />
+                <div className="p-5">
+                  <div className="text-xs text-slate-500 mb-1">{kpi.label}</div>
+                  <div className="font-display text-2xl font-bold text-[#0B1B4A] tabular-nums">{kpi.val}</div>
+                </div>
               </div>
             ))}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-6">
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-6">
             <h3 className="font-display text-base font-bold text-[#0B1B4A] mb-4">
               Lessons by Class (Published vs Draft)
             </h3>
@@ -511,7 +521,7 @@ export function AdminPortal({
                   <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#475569' }} />
                   <Tooltip />
                   <Bar dataKey="Published" fill="#0B1B4A" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Draft" fill="#94A3B8" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Draft" fill="#00A8E8" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -529,6 +539,13 @@ export function AdminPortal({
           chapterLessons={lessons.filter(
             (l) => l.subjectId === previewLesson.subjectId && l.chapterId === previewLesson.chapterId
           )}
+          allSubjectLessons={lessons.filter(
+            (l) => l.classId === previewLesson.classId && l.subjectId === previewLesson.subjectId
+          )}
+          onSelectLesson={(lessonId, nextTab) => {
+            setPreviewLessonTab(nextTab || 'all');
+            setPreviewLessonId(lessonId);
+          }}
           actorName={actor.name}
           totalDaysInSubject={lessons.filter((l) => l.subjectId === previewLesson.subjectId).length || 1}
           completedDaysCount={0}
@@ -690,7 +707,17 @@ export function AdminPortal({
                           {l.chapterName || '—'}
                         </td>
                         <td className="px-5 py-3 font-medium text-[#0B1B4A] max-w-[200px] truncate">
-                          {l.title}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewLessonTab('all');
+                              setPreviewLessonId(l.id);
+                            }}
+                            className="text-left hover:text-[#0284C7] hover:underline truncate max-w-full cursor-pointer"
+                            title="Open complete lesson page"
+                          >
+                            {l.title}
+                          </button>
                         </td>
                         <td className={`px-5 py-3 text-xs ${l.hook ? 'text-emerald-700 font-medium' : 'text-slate-400'}`}>
                           {l.hook ? 'Ready' : 'Pending'}
@@ -713,7 +740,7 @@ export function AdminPortal({
                         <td className="px-5 py-3 text-right whitespace-nowrap">
                           <button
                             onClick={() => {
-                              setPreviewLessonTab('theory');
+                              setPreviewLessonTab('all');
                               setPreviewLessonId(l.id);
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-[#0B1B4A] text-white rounded-md hover:bg-[#132866] mr-1.5 cursor-pointer"

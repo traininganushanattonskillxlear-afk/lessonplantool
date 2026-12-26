@@ -1,7 +1,9 @@
 import {
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   BookOpen,
+  CalendarCheck2,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -14,11 +16,14 @@ import {
   FileArchive,
   FlaskConical,
   HelpCircle,
+  History,
   ImagePlus,
+  Layers,
   Lightbulb,
   ListChecks,
   Loader2,
   Presentation,
+  ShieldCheck,
   Sparkles,
   Upload,
   Video,
@@ -40,13 +45,16 @@ import {
 import {
   fetchAnswerKey,
   fetchAssignment,
+  fetchLessonVersions,
   fetchPptContent,
   fetchVideoContent,
+  fetchWeeklyWorksheet,
   saveAnswerKey,
   saveAssignment,
   saveLesson,
   savePptContent,
   saveVideoContent,
+  saveWeeklyWorksheet,
   upsertStudentProgress,
 } from '../lib/curriculumService.ts';
 import {
@@ -54,17 +62,26 @@ import {
   SLIDE_VISUAL_LIST,
   type SlideVisualKey,
 } from '../lib/slideVisuals.ts';
+import {
+  buildSaturdayHomework,
+  buildSundayPreRead,
+  findPairedSundayLesson,
+  getLessonWeekendLabel,
+  isSaturdayLesson,
+  isSundayLesson,
+} from '../lib/weekendPrep.ts';
 import type {
   AnswerKey,
   Assignment,
   Lesson,
+  LessonVersion,
   PptContent,
   StudentProgress,
   VideoContent,
   WeeklyWorksheet,
 } from '../types/curriculum.ts';
 
-export type LessonViewerTab = 'theory' | 'practical' | 'quiz' | 'assignment' | 'ppt' | 'video';
+export type LessonViewerTab = 'all' | 'theory' | 'practical' | 'quiz' | 'assignment' | 'ppt' | 'video';
 
 interface LessonViewerProps {
   lesson: Lesson;
@@ -72,6 +89,8 @@ interface LessonViewerProps {
   subjectNameLabel: string;
   syllabusContext?: string;
   chapterLessons?: Lesson[];
+  allSubjectLessons?: Lesson[];
+  onSelectLesson?: (lessonId: string, tab?: LessonViewerTab) => void;
   actorName?: string;
   totalDaysInSubject: number;
   completedDaysCount: number;
@@ -91,13 +110,15 @@ export function LessonViewer({
   subjectNameLabel,
   syllabusContext = '',
   chapterLessons = [],
+  allSubjectLessons = [],
+  onSelectLesson,
   actorName = 'Teacher',
   totalDaysInSubject,
   completedDaysCount,
   progress,
   studentId,
   isStaff,
-  initialTab = 'theory',
+  initialTab = 'all',
   onTabChange,
   onBack,
   onOpenEditor,
@@ -108,6 +129,7 @@ export function LessonViewer({
   const [video, setVideo] = useState<VideoContent | null>(null);
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [answerKey, setAnswerKey] = useState<AnswerKey | null>(null);
+  const [versions, setVersions] = useState<LessonVersion[]>([]);
   const [showAnswerKey, setShowAnswerKey] = useState(false);
   const [showSimpler, setShowSimpler] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
@@ -145,18 +167,23 @@ export function LessonViewer({
     async function load() {
       setLoadingAssets(true);
       setErrorMsg(null);
+      setWeeklyWorksheet(null);
       try {
-        const [pptData, vidData, assignData, keyData] = await Promise.all([
+        const [pptData, vidData, assignData, keyData, verData, weeklyData] = await Promise.all([
           lesson.pptStatus === 'ready' || isStaff ? fetchPptContent(lesson.id).catch(() => null) : Promise.resolve(null),
           lesson.videoStatus === 'ready' || isStaff ? fetchVideoContent(lesson.id).catch(() => null) : Promise.resolve(null),
           lesson.assignmentStatus === 'ready' || isStaff ? fetchAssignment(lesson.id).catch(() => null) : Promise.resolve(null),
           isStaff ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
+          isStaff ? fetchLessonVersions(lesson.id).catch(() => []) : Promise.resolve([]),
+          fetchWeeklyWorksheet(lesson.id).catch(() => null),
         ]);
         if (!cancelled) {
           setPpt(pptData);
           setVideo(vidData);
           setAssignment(assignData);
           setAnswerKey(keyData);
+          setVersions(verData);
+          setWeeklyWorksheet(weeklyData);
           setSlideIdx(0);
         }
       } catch (err) {
@@ -196,7 +223,24 @@ export function LessonViewer({
     }
   };
 
+  const scrollToSection = (sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   const handleOpenTab = (next: LessonViewerTab) => {
+    if (tab === 'all' && next !== 'all') {
+      const targetId = `section-${next}`;
+      if (document.getElementById(targetId)) {
+        scrollToSection(targetId);
+        if (next === 'ppt' && ppt && !progress?.pptViewed) {
+          void markProgress({ pptViewed: true });
+        }
+        return;
+      }
+    }
     setTab(next);
     onTabChange?.(next);
     if (next === 'ppt' && ppt && !progress?.pptViewed) {
@@ -416,6 +460,7 @@ export function LessonViewer({
       }
       return updated;
     });
+    const prevPpt = ppt;
     const nextPpt: PptContent = { ...ppt, slides: nextSlides };
     setPpt(nextPpt);
     setShowImagePicker(false);
@@ -426,8 +471,9 @@ export function LessonViewer({
         status: ppt.status,
         slides: nextSlides,
       });
-      setNotice('Slide image updated and saved!');
+      setNotice('Slide image updated and saved to cloud for all devices!');
     } catch (err) {
+      setPpt(prevPpt);
       setErrorMsg(err instanceof Error ? err.message : 'Could not save slide image.');
     }
   };
@@ -437,7 +483,7 @@ export function LessonViewer({
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxW = 560;
+        const maxW = 440;
         const scale = img.width > maxW ? maxW / img.width : 1;
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -449,7 +495,7 @@ export function LessonViewer({
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
-        const compressed = canvas.toDataURL('image/jpeg', 0.72);
+        const compressed = canvas.toDataURL('image/jpeg', 0.62);
         void handleUpdateSlideVisual(targetIdx, { imageUrl: compressed });
       };
       img.onerror = () => setErrorMsg('Could not read the selected image file.');
@@ -495,6 +541,96 @@ export function LessonViewer({
     }
   };
 
+  const handleGenerateTheoryOnly = async () => {
+    setPreparing(true);
+    setErrorMsg(null);
+    setNotice('Generating story-first Theory (with Practical & Quiz) and saving to cloud...');
+    try {
+      const { lesson: generated } = await apiGenerateLesson({
+        className: classNameLabel,
+        subjectName: subjectNameLabel,
+        syllabusContext,
+        chapterName: lesson.chapterName || 'Chapter',
+        dayNumber: lesson.dayNumber,
+        topicName: lesson.topicName || lesson.title,
+        subtopic: lesson.subtopic || lesson.title,
+        learningObjective: lesson.learningObjective,
+      });
+      const mergedLesson = { ...lesson, ...generated };
+      const nextVersion = (lesson.versionNumber || 1) + 1;
+      await saveLesson(
+        {
+          ...mergedLesson,
+          classId: lesson.classId,
+          subjectId: lesson.subjectId,
+          chapterId: lesson.chapterId,
+          dayNumber: lesson.dayNumber,
+          title: mergedLesson.title || lesson.title,
+          status: lesson.status === 'published' ? 'published' : 'ready',
+          versionNumber: nextVersion,
+          updatedBy: studentId,
+          updatedByName: actorName,
+        },
+        lesson.id,
+        { label: 'Generated Theory, Practical & Quiz', authorId: studentId, authorName: actorName }
+      );
+      setNotice('Theory, Practical & Quiz generated and saved to cloud for all devices!');
+      onProgressUpdated();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not generate theory lesson.');
+      setNotice(null);
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const handleGenerateQuizOnly = async () => {
+    setPreparing(true);
+    setErrorMsg(null);
+    setNotice('Generating 5-question interactive quiz from this lesson and saving to cloud...');
+    try {
+      const { lesson: generated } = await apiGenerateLesson({
+        className: classNameLabel,
+        subjectName: subjectNameLabel,
+        syllabusContext,
+        chapterName: lesson.chapterName || 'Chapter',
+        dayNumber: lesson.dayNumber,
+        topicName: lesson.topicName || lesson.title,
+        subtopic: lesson.subtopic || lesson.title,
+        learningObjective: lesson.learningObjective,
+      });
+      const quizQuestions = Array.isArray(generated.quizQuestions) ? generated.quizQuestions : [];
+      if (!quizQuestions.length) {
+        throw new Error('Could not generate quiz questions. Please try again.');
+      }
+      await saveLesson(
+        {
+          classId: lesson.classId,
+          subjectId: lesson.subjectId,
+          chapterId: lesson.chapterId,
+          dayNumber: lesson.dayNumber,
+          title: lesson.title,
+          status: lesson.status === 'published' ? 'published' : lesson.status,
+          quizQuestions,
+          versionNumber: (lesson.versionNumber || 1) + 1,
+          updatedBy: studentId,
+          updatedByName: actorName,
+        },
+        lesson.id,
+        { label: 'Generated Interactive Quiz', authorId: studentId, authorName: actorName }
+      );
+      setQuizAnswers({});
+      setQuizSubmitted(false);
+      setNotice(`Generated ${quizQuestions.length}-question interactive quiz and saved to cloud!`);
+      onProgressUpdated();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not generate quiz.');
+      setNotice(null);
+    } finally {
+      setPreparing(false);
+    }
+  };
+
   const handleGenerateWeeklyWorksheet = async (autoDownload = false) => {
     setPreparing(true);
     setErrorMsg(null);
@@ -516,8 +652,18 @@ export function LessonViewer({
         weekLabel,
         lessons: targetLessons.slice(0, 6) as unknown as Array<Record<string, unknown>>,
       });
+      if (isStaff) {
+        await saveWeeklyWorksheet({
+          lessonId: lesson.id,
+          classId: lesson.classId,
+          status: lesson.status === 'published' ? 'published' : 'ready',
+          worksheet,
+        });
+        setNotice(`${weekLabel} saved to cloud for all devices — covering ${targetLessons.length} class session${targetLessons.length === 1 ? '' : 's'}!`);
+      } else {
+        setNotice(`${weekLabel} ready for practice and PDF download!`);
+      }
       setWeeklyWorksheet(worksheet);
-      setNotice(`${weekLabel} ready — one single questions-only document covering ${targetLessons.length} class session${targetLessons.length === 1 ? '' : 's'}!`);
       if (autoDownload) {
         await downloadWeeklyWorksheetPdf(worksheet, classNameLabel, subjectNameLabel);
       }
@@ -647,9 +793,19 @@ export function LessonViewer({
       </div>
 
       {/* Lesson Header Card */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8">
+      <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+        <div className="h-1 w-full flex">
+          <div className="flex-1 bg-[#0B1B4A]" />
+          <div className="flex-1 bg-[#00A8E8]" />
+          <div className="flex-1 bg-[#F15A29]" />
+          <div className="flex-1 bg-[#7CB518]" />
+          <div className="flex-1 bg-[#FBB03B]" />
+        </div>
+        <div className="p-6 sm:p-8">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-2">
-          <span className="font-mono font-medium text-[#0284C7] tabular-nums">Day {lesson.dayNumber}</span>
+          <span className="font-mono font-semibold text-[#0284C7] tabular-nums">
+            Day {lesson.dayNumber} · {getLessonWeekendLabel(lesson)}
+          </span>
           <span aria-hidden="true">·</span>
           <span>{classNameLabel}</span>
           <span aria-hidden="true">·</span>
@@ -677,45 +833,111 @@ export function LessonViewer({
           </p>
         )}
 
-        {/* Tab Bar */}
-        <div className="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            {[
-              { id: 'theory', label: 'Theory', icon: BookOpen },
-              { id: 'practical', label: 'Practical', icon: FlaskConical },
-              { id: 'quiz', label: lesson.quizQuestions?.length ? `Quiz (${lesson.quizQuestions.length})` : 'Quiz', icon: ListChecks },
-              { id: 'assignment', label: 'Assignment', icon: ClipboardCheck },
-              { id: 'ppt', label: ppt ? `PPT (${ppt.slides.length})` : 'PPT', icon: Presentation },
-              { id: 'video', label: 'Video', icon: Video },
-            ].map((item) => (
-              <button
-                key={item.id}
-                onClick={() => handleOpenTab(item.id as LessonViewerTab)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  tab === item.id
-                    ? 'bg-white text-[#0B1B4A] shadow-sm'
-                    : 'text-slate-600 hover:text-[#0B1B4A]'
-                }`}
-              >
-                <item.icon className="w-3.5 h-3.5" />
-                {item.label}
-              </button>
-            ))}
+        {/* Unified View Toggle + Section Tabs */}
+        <div className="mt-6 pt-5 border-t border-slate-100 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {[
+                { id: 'all', label: 'All-in-One Page', icon: Layers },
+                { id: 'theory', label: 'Theory', icon: BookOpen },
+                { id: 'practical', label: 'Practical', icon: FlaskConical },
+                { id: 'quiz', label: lesson.quizQuestions?.length ? `Quiz (${lesson.quizQuestions.length})` : 'Quiz', icon: ListChecks },
+                { id: 'assignment', label: 'Assignment', icon: ClipboardCheck },
+                { id: 'ppt', label: ppt ? `PPT (${ppt.slides.length})` : 'PPT', icon: Presentation },
+                { id: 'video', label: 'Video', icon: Video },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    const next = item.id as LessonViewerTab;
+                    setTab(next);
+                    onTabChange?.(next);
+                    if (next === 'ppt' && ppt && !progress?.pptViewed) {
+                      void markProgress({ pptViewed: true });
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    tab === item.id
+                      ? 'bg-[#0B1B4A] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-[#0B1B4A]'
+                  }`}
+                >
+                  <item.icon className="w-3.5 h-3.5" />
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-3 text-xs text-slate-500">
+              <span className={progress?.theoryCompleted ? 'text-emerald-700 font-medium' : ''}>
+                Theory {progress?.theoryCompleted ? '✓' : '○'}
+              </span>
+              {typeof progress?.score === 'number' && (
+                <span className="text-[#0284C7] font-medium tabular-nums">
+                  Quiz {progress.score}%
+                </span>
+              )}
+              <span className={progress?.assignmentSubmitted ? 'text-emerald-700 font-medium' : ''}>
+                Assignment {progress?.assignmentSubmitted ? '✓' : '○'}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-500">
-            <span className={progress?.theoryCompleted ? 'text-emerald-700 font-medium' : ''}>
-              Theory {progress?.theoryCompleted ? '✓' : '○'}
-            </span>
-            {typeof progress?.score === 'number' && (
-              <span className="text-[#0284C7] font-medium tabular-nums">
-                Quiz {progress.score}%
-              </span>
-            )}
-            <span className={progress?.assignmentSubmitted ? 'text-emerald-700 font-medium' : ''}>
-              Assignment {progress?.assignmentSubmitted ? '✓' : '○'}
-            </span>
-          </div>
+          {tab === 'all' && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 text-xs text-slate-600">
+              <span className="font-semibold text-[#0B1B4A]">Jump to:</span>
+              <button type="button" onClick={() => scrollToSection('section-theory')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
+                01 Theory
+              </button>
+              <button type="button" onClick={() => scrollToSection('section-practical')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
+                02 Practical
+              </button>
+              <button type="button" onClick={() => scrollToSection('section-quiz')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
+                03 Quiz
+              </button>
+              <button type="button" onClick={() => scrollToSection('section-ppt')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
+                04 PPT Slides
+              </button>
+              <button type="button" onClick={() => scrollToSection('section-video')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
+                05 Video Script
+              </button>
+              <button type="button" onClick={() => scrollToSection('section-assignment')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
+                06 Assignment
+              </button>
+              {isStaff && (
+                <button type="button" onClick={() => scrollToSection('section-admin-details')} className="text-[#F15A29] font-medium hover:underline cursor-pointer">
+                  07 Answer Key &amp; Admin Details
+                </button>
+              )}
+            </div>
+          )}
+
+          {isStaff && tab === 'all' && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-2 text-[11px]">
+              {[
+                { label: 'Theory', ready: Boolean(lesson.hook || lesson.detailedExplanation) },
+                { label: 'Practical', ready: Boolean(lesson.practicalActivity) },
+                { label: 'Quiz', ready: Boolean(lesson.quizQuestions?.length), extra: lesson.quizQuestions?.length ? `${lesson.quizQuestions.length} Qs` : undefined },
+                { label: 'Assignment', ready: Boolean(assignment) },
+                { label: 'PPT Deck', ready: Boolean(ppt?.slides?.length), extra: ppt?.slides?.length ? `${ppt.slides.length} slides` : undefined },
+                { label: 'Video Script', ready: Boolean(video?.scenes?.length), extra: video?.scenes?.length ? `${video.scenes.length} scenes` : undefined },
+                { label: 'Answer Key', ready: Boolean(answerKey?.answers?.length), extra: answerKey?.answers?.length ? `${answerKey.answers.length} keys` : undefined },
+              ].map((s) => (
+                <div
+                  key={s.label}
+                  className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1 ${
+                    s.ready
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-500'
+                  }`}
+                >
+                  <span className="font-medium truncate">{s.label}</span>
+                  <span className="font-mono tabular-nums shrink-0">{s.ready ? (s.extra || '✓') : '—'}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
         </div>
       </div>
 
@@ -730,9 +952,68 @@ export function LessonViewer({
         </div>
       )}
 
-      {/* TAB 1: THEORY */}
-      {tab === 'theory' && (
-        <div className="space-y-6">
+      {/* SECTION 01: THEORY */}
+      {(tab === 'all' || tab === 'theory') && (
+        <div id="section-theory" className="space-y-6 scroll-mt-24">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex items-center gap-3">
+              <div className="h-6 w-1.5 rounded-full bg-[#0B1B4A]" />
+              <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
+                {tab === 'all' ? '01 · Story-First Theory Lesson' : 'Story-First Theory Lesson'}
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isStaff && (
+                <button
+                  onClick={() => void handleGenerateTheoryOnly()}
+                  disabled={preparing}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
+                >
+                  {preparing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  {lesson.hook || lesson.detailedExplanation ? 'Regenerate Theory' : 'Generate Theory'}
+                </button>
+              )}
+              {(lesson.hook || lesson.detailedExplanation) && (
+                <button
+                  onClick={() => void runDownload('theory-pdf', () => downloadTheoryPdf(lesson, classNameLabel, subjectNameLabel))}
+                  disabled={Boolean(downloading)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-200 text-[#0B1B4A] rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {downloading === 'theory-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  Download Theory PDF
+                </button>
+              )}
+            </div>
+          </div>
+          {/* Sunday Pre-Class Reading Banner */}
+          {isSundayLesson(lesson) && (() => {
+            const preRead = buildSundayPreRead(lesson);
+            return (
+              <div className="bg-sky-50/80 border border-sky-200 rounded-2xl overflow-hidden">
+                <div className="h-1 w-full bg-[#00A8E8]" />
+                <div className="p-5 sm:p-6 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#0284C7]">
+                    <BookOpen className="w-4 h-4" />
+                    Before Coming to Sunday’s Class (4:00 PM – 6:00 PM)
+                  </div>
+                  <p className="text-sm font-semibold text-[#0B1B4A]">
+                    Please go through this topic ({preRead.topicLabel}) before joining class on Sunday!
+                  </p>
+                  {preRead.keyTerms.length > 0 && (
+                    <p className="text-xs text-slate-700">
+                      <strong className="text-[#0B1B4A]">Key words to notice:</strong> {preRead.keyTerms.join(', ')}
+                    </p>
+                  )}
+                  <ul className="list-disc pl-5 text-xs text-slate-700 space-y-1">
+                    {preRead.prepQuestions.map((q, i) => (
+                      <li key={i}>{q}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            );
+          })()}
+
           {!lesson.hook && !lesson.detailedExplanation ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center space-y-4">
               <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
@@ -742,34 +1023,33 @@ export function LessonViewer({
                 </h3>
                 <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
                   {isStaff
-                    ? 'Generate the full story-first Theory, Hands-on Practical, 5-question Quiz, and Daily Assignment in one click.'
+                    ? 'Generate story-first Theory alone or prepare Theory, Practical, Quiz & Assignment together in one click.'
                     : 'Your teacher is preparing today’s lesson. Please check back shortly.'}
                 </p>
               </div>
               {isStaff && (
-                <button
-                  onClick={() => void handlePrepareBundle()}
-                  disabled={preparing}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1B4A] text-white text-sm font-semibold rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
-                >
-                  {preparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                  {preparing ? 'Preparing Lesson Bundle...' : 'Prepare Theory, Practical, Quiz & Assignment'}
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    onClick={() => void handleGenerateTheoryOnly()}
+                    disabled={preparing}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0284C7] text-white text-sm font-semibold rounded-lg hover:bg-sky-700 cursor-pointer disabled:opacity-60"
+                  >
+                    {preparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <BookOpen className="w-4 h-4" />}
+                    {preparing ? 'Generating Theory...' : 'Generate Theory'}
+                  </button>
+                  <button
+                    onClick={() => void handlePrepareBundle()}
+                    disabled={preparing}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1B4A] text-white text-sm font-semibold rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
+                  >
+                    {preparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                    {preparing ? 'Preparing Lesson Bundle...' : 'Prepare Theory, Practical, Quiz & Assignment'}
+                  </button>
+                </div>
               )}
             </div>
           ) : (
             <>
-          <div className="flex justify-end">
-            <button
-              onClick={() => void runDownload('theory-pdf', () => downloadTheoryPdf(lesson, classNameLabel, subjectNameLabel))}
-              disabled={Boolean(downloading)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-200 text-[#0B1B4A] rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              {downloading === 'theory-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              Download Theory PDF
-            </button>
-          </div>
-
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-8">
             {/* Step 1: Hook */}
             {lesson.hook && (
@@ -1010,14 +1290,101 @@ export function LessonViewer({
               </div>
             </div>
           </div>
+
+          {/* Saturday Homework + Next Sunday Pre-Read Preview */}
+          {isSaturdayLesson(lesson) && (() => {
+            const homeworkItems = buildSaturdayHomework(lesson);
+            const pool = allSubjectLessons.length > 0 ? allSubjectLessons : chapterLessons;
+            const upcomingSunday = findPairedSundayLesson(lesson, pool);
+            const sundayPrep = upcomingSunday && upcomingSunday.id !== lesson.id ? buildSundayPreRead(upcomingSunday) : null;
+            return (
+              <div className="grid md:grid-cols-2 gap-5">
+                <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+                  <div className="h-1 w-full bg-[#F15A29]" />
+                  <div className="p-5 sm:p-6 space-y-3">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#F15A29]">
+                      <CalendarCheck2 className="w-4 h-4" />
+                      Saturday Homework (Based on Today’s Class)
+                    </div>
+                    <h3 className="font-display font-bold text-[#0B1B4A]">Take-Home Practice</h3>
+                    <ul className="space-y-2 text-sm text-slate-700">
+                      {homeworkItems.map((hw, i) => (
+                        <li key={hw.id} className="flex items-start gap-2.5">
+                          <span className="font-mono text-xs font-bold text-[#F15A29] mt-0.5 tabular-nums">
+                            {i + 1}.
+                          </span>
+                          <span>
+                            <strong className="text-[#0B1B4A]">{hw.label}:</strong> {hw.detail}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                {sundayPrep && (
+                  <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden flex flex-col justify-between">
+                    <div className="h-1 w-full bg-[#00A8E8]" />
+                    <div className="p-5 sm:p-6 space-y-3 flex-1 flex flex-col justify-between">
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#0284C7]">
+                          <BookOpen className="w-4 h-4" />
+                          Upcoming Sunday Topic — Go Through Before Class
+                        </div>
+                        <h3 className="font-display font-bold text-[#0B1B4A]">
+                          Day {sundayPrep.lesson.dayNumber}: {sundayPrep.topicLabel}
+                        </h3>
+                        <p className="text-sm text-slate-700 leading-relaxed">{sundayPrep.teaser}</p>
+                        {sundayPrep.keyTerms.length > 0 && (
+                          <p className="text-xs text-slate-600">
+                            <strong className="text-[#0B1B4A]">Key words:</strong> {sundayPrep.keyTerms.join(', ')}
+                          </p>
+                        )}
+                        <p className="text-xs text-slate-600">
+                          <strong className="text-[#0B1B4A]">Think before Sunday:</strong> {sundayPrep.prepQuestions[0]}
+                        </p>
+                      </div>
+                      {onSelectLesson && (
+                        <button
+                          onClick={() => onSelectLesson(sundayPrep.lesson.id, 'all')}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:underline self-start pt-2 cursor-pointer"
+                        >
+                          Open Sunday’s Pre-Read Topic
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
             </>
           )}
         </div>
       )}
 
-      {/* TAB: PRACTICAL */}
-      {tab === 'practical' && (
-        <div className="space-y-5">
+      {/* SECTION 02: PRACTICAL */}
+      {(tab === 'all' || tab === 'practical') && (
+        <div id="section-practical" className="space-y-5 scroll-mt-24">
+          <div className={`flex flex-wrap items-center justify-between gap-3 pt-4 ${tab === 'all' ? 'border-t border-slate-200/80' : ''}`}>
+            <div className="flex items-center gap-3">
+              <div className="h-6 w-1.5 rounded-full bg-[#00A8E8]" />
+              <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
+                {tab === 'all' ? '02 · Hands-On Practical Lab' : 'Hands-On Practical Lab'}
+              </h2>
+            </div>
+            {isStaff && (
+              <button
+                onClick={() => void handleGeneratePracticalFromTheory()}
+                disabled={preparing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0284C7] text-white rounded-lg hover:bg-sky-700 cursor-pointer disabled:opacity-60"
+              >
+                {preparing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FlaskConical className="w-3.5 h-3.5" />}
+                {lesson.practicalActivity ? 'Regenerate Practical' : 'Generate Practical'}
+              </button>
+            )}
+          </div>
           {!lesson.practicalActivity ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center space-y-4">
               <FlaskConical className="w-8 h-8 text-slate-400 mx-auto" />
@@ -1025,7 +1392,7 @@ export function LessonViewer({
                 <h3 className="font-display font-bold text-[#0B1B4A]">Practical activity not prepared yet</h3>
                 <p className="text-sm text-slate-500 mt-1">
                   {isStaff
-                    ? 'Generate the full lesson bundle to add a hands-on practical lab for this day.'
+                    ? 'Generate a hands-on practical lab directly from this lesson’s theory, topics & examples.'
                     : 'Your teacher will publish the hands-on activity for this day soon.'}
                 </p>
               </div>
@@ -1033,7 +1400,7 @@ export function LessonViewer({
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     onClick={() => void handleGeneratePracticalFromTheory()}
-                    disabled={preparing || !lesson.definition}
+                    disabled={preparing}
                     className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0284C7] text-white text-sm font-semibold rounded-lg hover:bg-sky-700 cursor-pointer disabled:opacity-60"
                   >
                     {preparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FlaskConical className="w-4 h-4" />}
@@ -1121,9 +1488,27 @@ export function LessonViewer({
         </div>
       )}
 
-      {/* TAB: QUIZ */}
-      {tab === 'quiz' && (
-        <div className="space-y-5">
+      {/* SECTION 03: QUIZ */}
+      {(tab === 'all' || tab === 'quiz') && (
+        <div id="section-quiz" className="space-y-5 scroll-mt-24">
+          <div className={`flex flex-wrap items-center justify-between gap-3 pt-4 ${tab === 'all' ? 'border-t border-slate-200/80' : ''}`}>
+            <div className="flex items-center gap-3">
+              <div className="h-6 w-1.5 rounded-full bg-[#FBB03B]" />
+              <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
+                {tab === 'all' ? '03 · Quick Quiz' : 'Quick Quiz'}
+              </h2>
+            </div>
+            {isStaff && (
+              <button
+                onClick={() => void handleGenerateQuizOnly()}
+                disabled={preparing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#F15A29] text-white rounded-lg hover:bg-[#d94d20] cursor-pointer disabled:opacity-60"
+              >
+                {preparing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ListChecks className="w-3.5 h-3.5" />}
+                {lesson.quizQuestions?.length ? 'Regenerate Quiz' : 'Generate Quiz'}
+              </button>
+            )}
+          </div>
           {!lesson.quizQuestions?.length ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center space-y-4">
               <ListChecks className="w-8 h-8 text-slate-400 mx-auto" />
@@ -1131,19 +1516,29 @@ export function LessonViewer({
                 <h3 className="font-display font-bold text-[#0B1B4A]">Quiz not prepared yet</h3>
                 <p className="text-sm text-slate-500 mt-1">
                   {isStaff
-                    ? 'Generate today’s lesson to create a 5-question interactive quiz automatically.'
+                    ? 'Generate a 5-question interactive MCQ quiz based on today’s topic and examples.'
                     : 'Your teacher will publish the quiz for this lesson soon.'}
                 </p>
               </div>
               {isStaff && (
-                <button
-                  onClick={() => void handlePrepareBundle()}
-                  disabled={preparing}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1B4A] text-white text-sm font-semibold rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
-                >
-                  {preparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                  {preparing ? 'Preparing...' : 'Prepare Theory, Practical & Quiz'}
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    onClick={() => void handleGenerateQuizOnly()}
+                    disabled={preparing}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#F15A29] text-white text-sm font-semibold rounded-lg hover:bg-[#d94d20] cursor-pointer disabled:opacity-60"
+                  >
+                    {preparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <ListChecks className="w-4 h-4" />}
+                    {preparing ? 'Generating Quiz...' : 'Generate Quiz'}
+                  </button>
+                  <button
+                    onClick={() => void handlePrepareBundle()}
+                    disabled={preparing}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1B4A] text-white text-sm font-semibold rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
+                  >
+                    {preparing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                    {preparing ? 'Preparing...' : 'Prepare Theory, Practical & Quiz'}
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -1254,9 +1649,17 @@ export function LessonViewer({
         </div>
       )}
 
-      {/* TAB 2: PPT SLIDE DECK */}
-      {tab === 'ppt' && (
-        <div className="space-y-5">
+      {/* SECTION 04: PPT SLIDE DECK */}
+      {(tab === 'all' || tab === 'ppt') && (
+        <div id="section-ppt" className="space-y-5 scroll-mt-24">
+          {tab === 'all' && (
+            <div className="flex items-center gap-3 pt-4 border-t border-slate-200/80">
+              <div className="h-6 w-1.5 rounded-full bg-[#00A8E8]" />
+              <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
+                04 · Branded Chapter PPT Slides
+              </h2>
+            </div>
+          )}
           {loadingAssets ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center text-sm text-slate-500">
               Loading presentation slides...
@@ -1266,7 +1669,7 @@ export function LessonViewer({
               <img
                 src="/assets/aistudio/skillx_junior_aa8762b5.png"
                 alt="NATTON SkillX Junior"
-                className="h-10 w-auto mx-auto object-contain"
+                className="h-20 sm:h-24 w-auto mx-auto object-contain"
               />
               <div>
                 <h3 className="font-display font-bold text-[#0B1B4A] mb-1">Chapter PPT not ready yet</h3>
@@ -1411,16 +1814,16 @@ export function LessonViewer({
                           </h2>
                         </div>
                         <div
-                          className={`shrink-0 rounded-xl px-2.5 py-1.5 border ${
+                          className={`shrink-0 rounded-xl px-3 py-1.5 border ${
                             isCover
                               ? 'bg-white border-white/80 shadow-sm'
-                              : 'bg-white border-slate-200'
+                              : 'bg-white border-slate-200 shadow-xs'
                           }`}
                         >
                           <img
                             src="/assets/aistudio/skillx_junior_aa8762b5.png"
                             alt="NATTON SkillX Junior"
-                            className="h-8 sm:h-9 w-auto object-contain"
+                            className="h-16 sm:h-20 w-auto object-contain"
                           />
                         </div>
                       </div>
@@ -1514,7 +1917,7 @@ export function LessonViewer({
                               </div>
                               {isStaff && showImagePicker && (
                                 <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2 text-[#0B1B4A]">
-                                  <div className="grid grid-cols-3 gap-1.5">
+                                  <div className="grid grid-cols-3 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
                                     {SLIDE_VISUAL_LIST.map((item) => (
                                       <button
                                         key={item.key}
@@ -1522,7 +1925,7 @@ export function LessonViewer({
                                         onClick={() => void handleUpdateSlideVisual(slideIdx, { imageKey: item.key })}
                                         className={`group overflow-hidden rounded-md border text-left cursor-pointer ${
                                           visual.key === item.key && visual.label !== 'Custom Image'
-                                            ? 'border-[#0284C7] ring-1 ring-[#0284C7]'
+                                            ? 'border-[#00A8E8] ring-1 ring-[#00A8E8]'
                                             : 'border-slate-200 hover:border-slate-300'
                                         }`}
                                       >
@@ -1530,7 +1933,7 @@ export function LessonViewer({
                                           src={item.src}
                                           alt={item.label}
                                           referrerPolicy="no-referrer"
-                                          className="w-full h-10 object-cover"
+                                          className="w-full h-11 object-cover"
                                         />
                                         <div className="text-[10px] leading-tight px-1 py-0.5 truncate bg-slate-50">
                                           {item.label}
@@ -1650,9 +2053,17 @@ export function LessonViewer({
         </div>
       )}
 
-      {/* TAB 3: VIDEO SCRIPT */}
-      {tab === 'video' && (
-        <div className="space-y-4">
+      {/* SECTION 05: VIDEO SCRIPT */}
+      {(tab === 'all' || tab === 'video') && (
+        <div id="section-video" className="space-y-4 scroll-mt-24">
+          {tab === 'all' && (
+            <div className="flex items-center gap-3 pt-4 border-t border-slate-200/80">
+              <div className="h-6 w-1.5 rounded-full bg-[#7CB518]" />
+              <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
+                05 · Story-First Video Script
+              </h2>
+            </div>
+          )}
           {loadingAssets ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center text-sm text-slate-500">
               Loading video script...
@@ -1761,9 +2172,45 @@ export function LessonViewer({
         </div>
       )}
 
-      {/* TAB 4: DAILY ASSIGNMENT */}
-      {tab === 'assignment' && (
-        <div className="space-y-6">
+      {/* SECTION 06: DAILY ASSIGNMENT & WEEKLY WORKSHEET */}
+      {(tab === 'all' || tab === 'assignment') && (
+        <div id="section-assignment" className="space-y-6 scroll-mt-24">
+          {tab === 'all' && (
+            <div className="flex items-center gap-3 pt-4 border-t border-slate-200/80">
+              <div className="h-6 w-1.5 rounded-full bg-[#F15A29]" />
+              <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
+                06 · Daily Assignment &amp; Sunday Weekly Worksheet
+              </h2>
+            </div>
+          )}
+          {/* Saturday Homework Checklist inside Assignment tab */}
+          {isSaturdayLesson(lesson) && (
+            <div className="bg-orange-50/60 border border-orange-200 rounded-2xl overflow-hidden">
+              <div className="h-1 w-full bg-[#F15A29]" />
+              <div className="p-5 sm:p-6 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#F15A29]">
+                  <CalendarCheck2 className="w-4 h-4" />
+                  Saturday Homework Checklist
+                </div>
+                <h3 className="font-display text-lg font-bold text-[#0B1B4A]">
+                  What to Practice After Today’s Saturday Class
+                </h3>
+                <ul className="space-y-2 text-sm text-slate-700">
+                  {buildSaturdayHomework(lesson).map((item, idx) => (
+                    <li key={item.id} className="flex items-start gap-2.5">
+                      <span className="font-mono text-xs font-bold text-[#F15A29] mt-0.5 tabular-nums">
+                        {idx + 1}.
+                      </span>
+                      <span>
+                        <strong className="text-[#0B1B4A]">{item.label}:</strong> {item.detail}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+
           {/* Sunday Whole-Week Assignment (Questions Only, Single Document) */}
           <div className="bg-sky-50/70 border border-sky-200 rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1779,14 +2226,16 @@ export function LessonViewer({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={() => void handleGenerateWeeklyWorksheet(false)}
-                  disabled={preparing}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0284C7] text-white rounded-lg hover:bg-sky-700 cursor-pointer disabled:opacity-60"
-                >
-                  {preparing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  {weeklyWorksheet ? 'Regenerate Weekly Sheet' : 'Generate Sunday Weekly Sheet'}
-                </button>
+                {isStaff && (
+                  <button
+                    onClick={() => void handleGenerateWeeklyWorksheet(false)}
+                    disabled={preparing}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0284C7] text-white rounded-lg hover:bg-sky-700 cursor-pointer disabled:opacity-60"
+                  >
+                    {preparing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    {weeklyWorksheet ? 'Regenerate Weekly Sheet' : 'Generate Sunday Weekly Sheet'}
+                  </button>
+                )}
                 {weeklyWorksheet && (
                   <button
                     onClick={() =>
@@ -1818,7 +2267,7 @@ export function LessonViewer({
                   <img
                     src="/assets/aistudio/skillx_junior_aa8762b5.png"
                     alt="NATTON SkillX Junior"
-                    className="h-7 w-auto object-contain"
+                    className="h-16 sm:h-20 w-auto object-contain"
                   />
                 </div>
 
@@ -2056,6 +2505,144 @@ export function LessonViewer({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* SECTION 07: STAFF-ONLY ADMIN STORED RECORD, ANSWER KEY, QUALITY CHECK & VERSION HISTORY */}
+      {isStaff && (tab === 'all') && (
+        <div id="section-admin-details" className="space-y-5 scroll-mt-24 pt-4 border-t border-slate-200/80">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-6 w-1.5 rounded-full bg-[#0B1B4A]" />
+              <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
+                07 · Admin Stored Details, Answer Key &amp; History
+              </h2>
+            </div>
+            {onOpenEditor && (
+              <button
+                onClick={onOpenEditor}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Edit / AI Studio
+              </button>
+            )}
+          </div>
+
+          {/* Stored Lesson Metadata */}
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-6 grid sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+            <div>
+              <div className="text-xs text-slate-500">Status</div>
+              <div className="font-semibold text-[#0B1B4A] capitalize mt-0.5">{lesson.status}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500">Version</div>
+              <div className="font-mono font-semibold text-[#0B1B4A] tabular-nums mt-0.5">v{lesson.versionNumber || 1}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500">Last Updated By</div>
+              <div className="font-medium text-[#0B1B4A] mt-0.5 truncate">{lesson.updatedByName || 'Staff'}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500">Schedule</div>
+              <div className="font-mono text-xs text-[#0B1B4A] tabular-nums mt-0.5">
+                Day {lesson.dayNumber}{lesson.scheduledDate ? ` · ${lesson.scheduledDate}` : ''}
+              </div>
+            </div>
+          </div>
+
+          {/* Stored Answer Key (Always Staff-Only) */}
+          {answerKey && answerKey.answers?.length > 0 && (
+            <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-amber-900">
+                    Hidden from Students · Teacher &amp; Admin Only
+                  </div>
+                  <h3 className="font-display font-bold text-[#0B1B4A] text-base">
+                    Stored Assignment Answer Key ({answerKey.answers.length} items)
+                  </h3>
+                </div>
+                {assignment && (
+                  <button
+                    onClick={() => void runDownload('key-pdf-bottom', () => downloadAssignmentPdf(lesson, assignment, classNameLabel, subjectNameLabel, answerKey))}
+                    disabled={Boolean(downloading)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Answer Key PDF
+                  </button>
+                )}
+              </div>
+              {answerKey.gradingNotes && (
+                <p className="text-xs text-amber-950 bg-white/70 border border-amber-200/70 rounded-lg px-3 py-2">
+                  <strong>Grading Notes:</strong> {answerKey.gradingNotes}
+                </p>
+              )}
+              <div className="divide-y divide-amber-200/70">
+                {answerKey.answers.map((a) => (
+                  <div key={a.questionId} className="py-2.5 text-sm">
+                    <div className="font-semibold text-[#0B1B4A]">
+                      [{a.questionId}] {a.section}
+                    </div>
+                    <p className="text-slate-800 mt-0.5">{a.answer}</p>
+                    {a.explanation && <p className="text-xs text-slate-600 mt-0.5">{a.explanation}</p>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Pre-Publish Quality Report */}
+          {lesson.qualityReport && (
+            <div className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-display font-bold text-[#0B1B4A]">
+                  <ShieldCheck className="w-5 h-5 text-[#7CB518]" />
+                  Saved Pre-Publish Quality Report
+                </div>
+                <span className={`text-xs font-semibold ${lesson.qualityReport.overallReady ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {lesson.qualityReport.overallReady ? 'Ready to publish ✓' : 'Needs review'}
+                </span>
+              </div>
+              <p className="text-sm text-slate-600">{lesson.qualityReport.summary}</p>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {lesson.qualityReport.checks.map((c) => (
+                  <div key={c.label} className="p-3.5 bg-[#F8FAFC] border border-slate-200 rounded-xl text-xs">
+                    <div className="flex items-center gap-1.5 font-semibold text-[#0B1B4A] mb-1">
+                      <CheckCircle2 className={`w-3.5 h-3.5 ${c.passed ? 'text-emerald-600' : 'text-amber-600'}`} />
+                      {c.label}
+                    </div>
+                    <p className="text-slate-600 leading-relaxed">{c.note}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Version History */}
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-3">
+            <div className="flex items-center gap-2 font-display font-bold text-[#0B1B4A]">
+              <History className="w-4 h-4 text-[#0284C7]" />
+              Saved Version History ({versions.length})
+            </div>
+            {versions.length === 0 ? (
+              <p className="text-xs text-slate-500">No historical version snapshots saved yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {versions.map((v) => (
+                  <div key={v.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-mono font-semibold text-[#0B1B4A] tabular-nums mr-2">v{v.versionNumber}</span>
+                      <span className="font-medium text-slate-800">{v.label}</span>
+                      {v.authorName && <span className="text-slate-500"> · {v.authorName}</span>}
+                    </div>
+                    <span className="text-slate-500 truncate max-w-xs">{v.title}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -37,7 +37,12 @@ service cloud.firestore {
 
     function isBootstrapSuperAdmin() {
       return isVerified()
-        && request.auth.token.email == 'traininganushanattonskillxlear@gmail.com';
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == 'traininganushanattonskillxlear@gmail.com'
+          || request.auth.token.email.lower() == 'juniornattonskillx@gmail.com'
+        );
     }
 
     function getUserRole() {
@@ -187,40 +192,40 @@ service cloud.firestore {
         && data.subjectId is string && isValidId(data.subjectId)
         && data.chapterId is string && isValidId(data.chapterId)
         && isOptString(data, 'syllabusId', 128)
-        && isOptString(data, 'chapterName', 180)
-        && isOptInt(data, 'chapterNumber', 1, 200)
+        && isOptString(data, 'chapterName', 240)
+        && isOptInt(data, 'chapterNumber', 1, 500)
         && isOptString(data, 'topicId', 128)
-        && isOptString(data, 'topicName', 200)
-        && isOptString(data, 'subtopic', 240)
-        && data.dayNumber is int && data.dayNumber >= 1 && data.dayNumber <= 365
-        && isOptString(data, 'scheduledDate', 80)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && isOptString(data, 'learningObjective', 600)
-        && isOptString(data, 'hook', 1500)
-        && isOptString(data, 'story', 4000)
-        && isOptString(data, 'thinkingQuestion', 800)
-        && isOptString(data, 'conceptIntro', 1500)
-        && isOptString(data, 'definition', 1500)
-        && isOptString(data, 'simplerExplanation', 2000)
-        && isOptString(data, 'detailedExplanation', 16000)
-        && isOptList(data, 'keyFeatures', 20)
-        && isOptList(data, 'examples', 20)
-        && isOptString(data, 'analogy', 2000)
-        && isOptList(data, 'applications', 20)
-        && isOptList(data, 'misconceptions', 15)
-        && isOptList(data, 'keyTerms', 25)
-        && isOptList(data, 'takeaways', 20)
-        && isOptList(data, 'recap', 20)
-        && isOptList(data, 'thinkAboutIt', 10)
+        && isOptString(data, 'topicName', 280)
+        && isOptString(data, 'subtopic', 320)
+        && data.dayNumber is int && data.dayNumber >= 1 && data.dayNumber <= 1000
+        && isOptString(data, 'scheduledDate', 120)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && isOptString(data, 'learningObjective', 1200)
+        && isOptString(data, 'hook', 3000)
+        && isOptString(data, 'story', 8000)
+        && isOptString(data, 'thinkingQuestion', 1500)
+        && isOptString(data, 'conceptIntro', 3000)
+        && isOptString(data, 'definition', 3000)
+        && isOptString(data, 'simplerExplanation', 4000)
+        && isOptString(data, 'detailedExplanation', 32000)
+        && isOptList(data, 'keyFeatures', 25)
+        && isOptList(data, 'examples', 25)
+        && isOptString(data, 'analogy', 4000)
+        && isOptList(data, 'applications', 25)
+        && isOptList(data, 'misconceptions', 20)
+        && isOptList(data, 'keyTerms', 30)
+        && isOptList(data, 'takeaways', 25)
+        && isOptList(data, 'recap', 25)
+        && isOptList(data, 'thinkAboutIt', 15)
         && (!('practicalActivity' in data) || data.practicalActivity is map)
-        && isOptList(data, 'quizQuestions', 15)
+        && isOptList(data, 'quizQuestions', 20)
         && data.status in ['draft', 'generating', 'ready', 'published', 'updated']
         && (!('pptStatus' in data) || data.pptStatus in ['pending', 'ready'])
         && (!('videoStatus' in data) || data.videoStatus in ['pending', 'ready'])
         && (!('assignmentStatus' in data) || data.assignmentStatus in ['pending', 'ready'])
-        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 500
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
         && isOptString(data, 'updatedBy', 128)
-        && isOptString(data, 'updatedByName', 120)
+        && isOptString(data, 'updatedByName', 160)
         && (!('qualityReport' in data) || data.qualityReport is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -233,15 +238,15 @@ service cloud.firestore {
           'title', 'definition', 'hook', 'story', 'detailedExplanation', 'createdAt'
         ])
         && data.lessonId is string && isValidId(data.lessonId)
-        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 500
-        && data.label is string && data.label.size() <= 120
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
+        && data.label is string && data.label.size() <= 160
         && data.authorId is string && data.authorId == request.auth.uid
-        && isOptString(data, 'authorName', 120)
-        && isOptString(data, 'title', 200)
-        && isOptString(data, 'definition', 1500)
-        && isOptString(data, 'hook', 1500)
-        && isOptString(data, 'story', 4000)
-        && isOptString(data, 'detailedExplanation', 16000)
+        && isOptString(data, 'authorName', 160)
+        && isOptString(data, 'title', 300)
+        && isOptString(data, 'definition', 3000)
+        && isOptString(data, 'hook', 3000)
+        && isOptString(data, 'story', 8000)
+        && isOptString(data, 'detailedExplanation', 32000)
         && data.createdAt is timestamp;
     }
 
@@ -293,6 +298,31 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWeeklyWorksheet(data) {
+      return data.keys().hasAll(['lessonId', 'classId', 'status', 'title', 'weekLabel', 'totalMarks', 'mcqs', 'fillInTheBlanks', 'trueFalse', 'matchFollowing', 'shortQuestions', 'applicationQuestions', 'updatedAt'])
+        && data.keys().hasOnly([
+          'lessonId', 'classId', 'status', 'title', 'weekLabel', 'topicsCovered',
+          'totalMarks', 'instructions', 'wordBank', 'mcqs', 'fillInTheBlanks',
+          'trueFalse', 'matchFollowing', 'shortQuestions', 'applicationQuestions', 'updatedAt'
+        ])
+        && data.lessonId is string && isValidId(data.lessonId)
+        && data.classId is string && isValidId(data.classId)
+        && data.status in ['ready', 'published', 'draft']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.weekLabel is string && data.weekLabel.size() <= 160
+        && isOptList(data, 'topicsCovered', 20)
+        && data.totalMarks is int && data.totalMarks >= 0 && data.totalMarks <= 500
+        && isOptString(data, 'instructions', 1200)
+        && isOptList(data, 'wordBank', 40)
+        && data.mcqs is list && data.mcqs.size() <= 30
+        && data.fillInTheBlanks is list && data.fillInTheBlanks.size() <= 30
+        && data.trueFalse is list && data.trueFalse.size() <= 30
+        && data.matchFollowing is list && data.matchFollowing.size() <= 20
+        && data.shortQuestions is list && data.shortQuestions.size() <= 20
+        && data.applicationQuestions is list && data.applicationQuestions.size() <= 20
+        && data.updatedAt is timestamp;
+    }
+
     function isValidProgress(data) {
       return data.keys().hasAll(['studentId', 'lessonId', 'classId', 'subjectId', 'status', 'theoryCompleted', 'pptViewed', 'assignmentSubmitted', 'bookmarked', 'updatedAt'])
         && data.keys().hasOnly(['studentId', 'lessonId', 'classId', 'subjectId', 'chapterId', 'dayNumber', 'status', 'theoryCompleted', 'pptViewed', 'assignmentSubmitted', 'bookmarked', 'assignmentResponses', 'score', 'completedAt', 'updatedAt'])
@@ -341,24 +371,23 @@ service cloud.firestore {
       allow list: if isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid);
 
       allow create: if isValidId(userId)
-        && isVerified()
         && isOwner(userId)
         && isValidUser(incoming(), userId)
+        && incoming().status == 'active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (isBootstrapSuperAdmin() && incoming().role == 'super_admin')
+          (isVerified() && isBootstrapSuperAdmin() && incoming().role == 'super_admin')
           || (!isBootstrapSuperAdmin() && incoming().role == 'student')
         );
 
       allow update: if isValidId(userId)
-        && isVerified()
         && isValidUser(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'classId', 'status', 'updatedAt']))
+          (isVerified() && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'classId', 'status', 'updatedAt']))
           || (
             isOwner(userId)
             && incoming().role == existing().role
@@ -433,7 +462,12 @@ service cloud.firestore {
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(lessonId) && isStaff() && isValidLesson(incoming())
         && incoming().updatedAt == request.time
-        && (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt);
+        && (
+          !('createdAt' in existing())
+          || !(existing().createdAt is timestamp)
+          || incoming().createdAt == existing().createdAt
+          || incoming().createdAt == request.time
+        );
       allow delete: if isValidId(lessonId) && isAdmin();
 
       match /versions/{versionId} {
@@ -477,6 +511,15 @@ service cloud.firestore {
       allow get: if isValidId(lessonId) && isStaff();
       allow list: if isStaff();
       allow create, update: if isValidId(lessonId) && isStaff() && isValidAnswerKey(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(lessonId) && isAdmin();
+    }
+
+    // Sunday whole-week combined worksheets (questions only, synced across devices)
+    match /weekly_worksheets/{lessonId} {
+      allow get: if isValidId(lessonId) && (isStaff() || (isSignedIn() && existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && resource.data.status == 'published');
+      allow create, update: if isValidId(lessonId) && isStaff() && isValidWeeklyWorksheet(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(lessonId) && isAdmin();
     }

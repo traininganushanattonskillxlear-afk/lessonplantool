@@ -355,16 +355,50 @@ export function LessonEditorModal({
         ppt,
         assignment,
       });
-      setQuality({ ...report, checkedAt: new Date().toISOString() });
-      setNotice('8-point curriculum quality check complete.');
+      const savedReport: QualityReport = { ...report, checkedAt: new Date().toISOString() };
+      setQuality(savedReport);
+      await saveLesson(
+        {
+          classId: draft.classId,
+          subjectId: draft.subjectId,
+          chapterId: draft.chapterId,
+          dayNumber: draft.dayNumber,
+          title: draft.title,
+          status: draft.status,
+          versionNumber: draft.versionNumber || 1,
+          qualityReport: savedReport,
+          updatedBy: actor.uid,
+          updatedByName: actor.name,
+        },
+        draft.id
+      );
+      onSaved();
+      setNotice('8-point curriculum quality check complete and saved to cloud.');
     });
 
   const handlePublish = () =>
     runAction('publish', async () => {
-      await publishLessonBundle(draft, { uid: actor.uid, name: actor.name });
-      setDraft((prev) => ({ ...prev, status: 'published' }));
+      // Flush any unsaved editor changes and generated asset flags before publishing
+      await handleSaveManual('published', 'Published Updates');
+      await publishLessonBundle(
+        {
+          ...draft,
+          pptStatus: ppt ? 'ready' : draft.pptStatus,
+          videoStatus: video ? 'ready' : draft.videoStatus,
+          assignmentStatus: assignment ? 'ready' : draft.assignmentStatus,
+          status: 'published',
+        },
+        { uid: actor.uid, name: actor.name }
+      );
+      setDraft((prev) => ({
+        ...prev,
+        status: 'published',
+        pptStatus: ppt ? 'ready' : prev.pptStatus,
+        videoStatus: video ? 'ready' : prev.videoStatus,
+        assignmentStatus: assignment ? 'ready' : prev.assignmentStatus,
+      }));
       onSaved();
-      setNotice('Lesson bundle published to students!');
+      setNotice('Lesson bundle and all generated assets published to all devices!');
     });
 
   const textField = (

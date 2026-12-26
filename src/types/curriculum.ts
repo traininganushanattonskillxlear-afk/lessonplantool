@@ -209,7 +209,19 @@ export interface PptSlide {
   visualCue: string;
   speakerNotes: string;
   takeaway: string;
-  imageKey?: 'story' | 'definition' | 'concept' | 'examples' | 'question' | 'activity';
+  imageKey?:
+    | 'story'
+    | 'definition'
+    | 'concept'
+    | 'examples'
+    | 'question'
+    | 'activity'
+    | 'vision'
+    | 'speech'
+    | 'ml_data'
+    | 'robotics'
+    | 'genai'
+    | 'ethics';
   imageCaption?: string;
   imageUrl?: string;
 }

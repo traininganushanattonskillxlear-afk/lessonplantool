@@ -11,7 +11,9 @@
   --color-navy-700: #1D3A8A;
   --color-skill-sky: #0284C7;
   --color-skill-cyan: #00A8E8;
+  --color-skill-ice: #F4F8FC;
   --color-junior-coral: #F15A29;
+  --color-junior-leaf: #7CB518;
   --color-junior-green: #65A30D;
   --color-junior-amber: #D97706;
   --color-junior-sun: #FBB03B;
@@ -21,6 +23,8 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    background-color: #F4F8FC;
+    color: #0B1B4A;
   }
 
   h1, h2, h3, h4, .font-display {

@@ -30,9 +30,27 @@ function getCompanyLogoDataUri(): string | null {
   return null;
 }
 
-type SlideVisualKey = 'story' | 'definition' | 'concept' | 'examples' | 'question' | 'activity';
+type SlideVisualKey =
+  | 'story'
+  | 'definition'
+  | 'concept'
+  | 'examples'
+  | 'question'
+  | 'activity'
+  | 'vision'
+  | 'speech'
+  | 'ml_data'
+  | 'robotics'
+  | 'genai'
+  | 'ethics';
 
 const SLIDE_IMAGE_FILENAMES: Record<SlideVisualKey, string> = {
+  vision: 'topic_computer_vision_1798258363431.jpg',
+  speech: 'topic_speech_voice_1798258363593.jpg',
+  ml_data: 'topic_ml_data_1798258365023.jpg',
+  robotics: 'topic_robotics_sensors_1798258366539.jpg',
+  genai: 'topic_genai_creative_1798258365333.jpg',
+  ethics: 'topic_ai_ethics_safety_1798258364438.jpg',
   story: 'slide_story_illustration_1798113858347.jpg',
   definition: 'slide_definition_concept_1798113860287.jpg',
   concept: 'slide_how_it_works_1798113861830.jpg',
@@ -69,6 +87,28 @@ function getSlideImageDataUri(key: SlideVisualKey): string | null {
   return null;
 }
 
+function matchExportTopicVisualKey(haystack: string): SlideVisualKey | null {
+  if (/\b(vision|pixel|pixels|camera|photo|picture|image|face unlock|scanner|scan|leaf|object detection|eyes|rgb)\b/.test(haystack)) {
+    return 'vision';
+  }
+  if (/\b(speech|voice|sound|audio|microphone|mic|caption|whisper|accent|smart speaker|alexa|siri|listen|nlp|language)\b/.test(haystack)) {
+    return 'speech';
+  }
+  if (/\b(machine learning|training|train data|dataset|label|pattern|sort|sorting|classify|classification|prediction|algorithm|model|regression|clustering|data)\b/.test(haystack)) {
+    return 'ml_data';
+  }
+  if (/\b(robot|robots|robotics|drone|quadcopter|sensor|sensors|motor|actuator|autonomous|self-driving|automation|hardware)\b/.test(haystack)) {
+    return 'robotics';
+  }
+  if (/\b(generative|genai|prompt|prompts|chatbot|chatgpt|gemini|llm|story generator|art generator|music generator|creative ai|compose|draw|write)\b/.test(haystack)) {
+    return 'genai';
+  }
+  if (/\b(ethic|ethics|ethical|safety|safe|privacy|private|bias|fair|fairness|responsible|deepfake|scam|security|trust|permission|protect)\b/.test(haystack)) {
+    return 'ethics';
+  }
+  return null;
+}
+
 function resolveExportSlideVisualKey(slide: {
   slideNumber: number;
   title: string;
@@ -84,26 +124,29 @@ function resolveExportSlideVisualKey(slide: {
   const title = String(slide.title || '').toLowerCase();
   const haystack = `${title} ${String(slide.visualCue || '').toLowerCase()} ${(slide.bullets || []).join(' ').toLowerCase()}`;
 
-  if (layout === 'cover' || slide.slideNumber === 1) return 'story';
   if (layout === 'question' || /ask the class|check question|challenge question|bonus challenge/.test(title)) {
     return 'question';
   }
   if (layout === 'answer_key' || /answer key/.test(title)) return 'definition';
+
+  const topicMatch = matchExportTopicVisualKey(title) || matchExportTopicVisualKey(haystack);
+  if (topicMatch && layout !== 'story' && layout !== 'activity') {
+    return topicMatch;
+  }
+
+  if (layout === 'cover' || slide.slideNumber === 1) return topicMatch || 'story';
   if (layout === 'story' || /story|origin|backstory|once upon|history/.test(title)) return 'story';
   if (layout === 'activity' || /activity|hands-on|lab|assignment|build|project|challenge/.test(title)) {
     return 'activity';
   }
-  if (layout === 'example' || /example|real-world|real-life|application/.test(title)) return 'examples';
-  if (layout === 'definition' || /definition|key term|what is|meaning/.test(title)) return 'definition';
+  if (layout === 'example' || /example|real-world|real-life|application/.test(title)) return topicMatch || 'examples';
+  if (layout === 'definition' || /definition|key term|what is|meaning/.test(title)) return topicMatch || 'definition';
   if (layout === 'concept' || layout === 'recap' || /how it works|step|feature|myth|fact|recap|takeaway/.test(title)) {
-    return 'concept';
+    return topicMatch || 'concept';
   }
-  if (/phone|camera|speaker|voice|drone|leaf|robot|smart|app|sensor/.test(haystack)) return 'examples';
-  if (/gear|flow|pixel|pattern|data|process|step|pipeline/.test(haystack)) return 'concept';
-  if (/book|imagine|problem|inventor|student/.test(haystack)) return 'story';
 
   const cycle: SlideVisualKey[] = ['story', 'definition', 'concept', 'examples', 'question', 'activity'];
-  return cycle[(Math.max(1, slide.slideNumber) - 1) % cycle.length];
+  return topicMatch || cycle[(Math.max(1, slide.slideNumber) - 1) % cycle.length];
 }
 
 interface ExportLesson {
@@ -214,16 +257,25 @@ export function buildTheoryPdfBuffer(
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const yRef = { y: 18 };
 
-  // Brand banner
+  // Brand banner with larger company logo
+  const logoDataUri = getCompanyLogoDataUri();
   doc.setFillColor(11, 27, 74);
-  doc.rect(0, 0, 210, 32, 'F');
-  doc.setTextColor(255, 255, 255);
+  doc.rect(0, 0, 210, 34, 'F');
+  doc.setFillColor(0, 168, 232);
+  doc.rect(0, 32.5, 210, 1.5, 'F');
+  if (logoDataUri) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(149, 5, 45, 22, 2.5, 2.5, 'F');
+    doc.addImage(logoDataUri, 'PNG', 151, 6, 41, 20);
+  }
+  doc.setTextColor(125, 211, 252);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
+  doc.setFontSize(9.5);
   doc.text(`NATTON SKILLX JUNIOR  |  ${className}  ·  ${subjectName}  ·  DAY ${lesson.dayNumber}`, 16, 12);
-  doc.setFontSize(16);
-  doc.text(lesson.title.slice(0, 68), 16, 23);
-  yRef.y = 42;
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(15.5);
+  doc.text(lesson.title.slice(0, 48), 16, 23);
+  yRef.y = 43;
 
   doc.setTextColor(71, 85, 105);
   doc.setFontSize(10);
@@ -326,14 +378,24 @@ export function buildAssignmentPdfBuffer(
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const yRef = { y: 40 };
 
+  const logoDataUri = getCompanyLogoDataUri();
   doc.setFillColor(11, 27, 74);
-  doc.rect(0, 0, 210, 30, 'F');
-  doc.setTextColor(255, 255, 255);
+  doc.rect(0, 0, 210, 34, 'F');
+  doc.setFillColor(0, 168, 232);
+  doc.rect(0, 32.5, 210, 1.5, 'F');
+  if (logoDataUri) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(149, 5, 45, 22, 2.5, 2.5, 'F');
+    doc.addImage(logoDataUri, 'PNG', 151, 6, 41, 20);
+  }
+  doc.setTextColor(125, 211, 252);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text(`NATTON SKILLX JUNIOR  |  ${answerKey ? 'TEACHER ANSWER KEY' : 'DAILY ASSIGNMENT'}`, 16, 11);
-  doc.setFontSize(15);
-  doc.text(`Day ${lesson.dayNumber}: ${lesson.title.slice(0, 56)}`, 16, 22);
+  doc.setFontSize(9.5);
+  doc.text(`NATTON SKILLX JUNIOR  |  ${answerKey ? 'TEACHER ANSWER KEY' : 'DAILY ASSIGNMENT'}`, 16, 12);
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14.5);
+  doc.text(`Day ${lesson.dayNumber}: ${lesson.title.slice(0, 44)}`, 16, 23);
+  yRef.y = 43;
 
   doc.setTextColor(71, 85, 105);
   doc.setFontSize(10);
@@ -428,27 +490,29 @@ export function buildWeeklyWorksheetPdfBuffer(
     }
   };
 
-  // Top Navy Header with Company Logo
+  // Top Navy Header with Larger Company Logo
   doc.setFillColor(11, 27, 74);
-  doc.rect(0, 0, 210, 32, 'F');
+  doc.rect(0, 0, 210, 35, 'F');
+  doc.setFillColor(0, 168, 232);
+  doc.rect(0, 33.5, 210, 1.5, 'F');
   if (logoDataUri) {
     doc.setFillColor(255, 255, 255);
-    doc.roundedRect(157, 6, 38, 19, 2.5, 2.5, 'F');
-    doc.addImage(logoDataUri, 'PNG', 159, 7.5, 34, 16);
+    doc.roundedRect(148, 5.5, 46, 22.5, 2.5, 2.5, 'F');
+    doc.addImage(logoDataUri, 'PNG', 150, 6.75, 42, 20);
   }
   doc.setTextColor(125, 211, 252);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text(`NATTON SKILLX JUNIOR  ·  ${worksheet.weekLabel.toUpperCase()}`, 16, 11);
+  doc.text(`NATTON SKILLX JUNIOR  ·  ${worksheet.weekLabel.toUpperCase()}`, 16, 11.5);
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(15);
-  doc.text((worksheet.title || 'Sunday Weekly Assignment').slice(0, 48), 16, 20);
+  doc.setFontSize(14.5);
+  doc.text((worksheet.title || 'Sunday Weekly Assignment').slice(0, 44), 16, 20.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setTextColor(226, 232, 240);
-  doc.text(`${className}  |  ${subjectName}  |  Total Marks: ${worksheet.totalMarks || 30}  |  Questions Only`, 16, 27);
+  doc.text(`${className}  |  ${subjectName}  |  Total Marks: ${worksheet.totalMarks || 30}  |  Questions Only`, 16, 28);
 
-  yRef.y = 38;
+  yRef.y = 41;
 
   // Student Info Box
   doc.setDrawColor(203, 213, 225);
@@ -600,6 +664,29 @@ export function buildWeeklyWorksheetPdfBuffer(
     });
   }
 
+  // Weekend reminder box for Saturday homework & Sunday pre-class reading
+  if (yRef.y > 258) {
+    doc.addPage();
+    yRef.y = 20;
+  }
+  yRef.y += 4;
+  doc.setFillColor(255, 247, 237);
+  doc.setDrawColor(253, 186, 116);
+  doc.roundedRect(16, yRef.y, 178, 16, 2, 2, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.2);
+  doc.setTextColor(194, 65, 12);
+  doc.text('Weekend Prep Reminder (Saturday & Sunday 4:00 PM – 6:00 PM)', 20, yRef.y + 5.8);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    'Complete your Saturday homework and read through next Sunday’s topic story & key terms BEFORE coming to class.',
+    20,
+    yRef.y + 11.5,
+    { maxWidth: 170 }
+  );
+
   addFooter();
   return Buffer.from(doc.output('arraybuffer'));
 }
@@ -649,17 +736,17 @@ export async function buildPptxBuffer(
       slide.background = { color: '0B1B4A' };
       slide.addShape(pres.ShapeType.rect, { x: 0, y: 5.26, w: 10, h: 0.365, fill: { color: '00A8E8' } });
 
-      // Crisp white rounded badge containing the company logo on cover slide
+      // Crisp larger white rounded badge containing the company logo on cover slide
       if (logoDataUri) {
         slide.addShape(pres.ShapeType.roundRect, {
-          x: 7.45, y: 0.35, w: 1.95, h: 0.88,
+          x: 7.05, y: 0.24, w: 2.35, h: 1.08,
           fill: { color: 'FFFFFF' },
-          line: { color: 'E2E8F0', width: 0.75 },
+          line: { color: '38BDF8', width: 1 },
           rectRadius: 0.12,
         });
         slide.addImage({
           data: logoDataUri,
-          x: 7.62, y: 0.44, w: 1.61, h: 0.7,
+          x: 7.2, y: 0.31, w: 2.05, h: 0.94,
         });
       }
 
@@ -707,22 +794,28 @@ export async function buildPptxBuffer(
       slide.background = { color: meta?.bg || 'F8FAFC' };
       slide.addShape(pres.ShapeType.rect, { x: 0, y: 0, w: 10, h: 0.12, fill: { color: accent } });
 
-      // Company logo top-right on EVERY slide
+      // Larger company logo in crisp white frame top-right on EVERY slide
       if (logoDataUri) {
+        slide.addShape(pres.ShapeType.roundRect, {
+          x: 7.56, y: 0.18, w: 1.88, h: 0.92,
+          fill: { color: 'FFFFFF' },
+          line: { color: meta?.boxLine || 'CBD5E1', width: 0.75 },
+          rectRadius: 0.1,
+        });
         slide.addImage({
           data: logoDataUri,
-          x: 8.15, y: 0.2, w: 1.32, h: 0.66,
+          x: 7.68, y: 0.24, w: 1.64, h: 0.8,
         });
       }
 
       slide.addText(
         `${meta ? `${meta.label}  ·  ` : ''}SLIDE ${slideData.slideNumber} OF ${ppt.slides.length}  ·  ${className.toUpperCase()}`,
         {
-          x: 0.6, y: 0.28, w: 7.3, h: 0.28, fontSize: 9.5, color: meta ? meta.color : '64748B', bold: true,
+          x: 0.6, y: 0.26, w: 6.75, h: 0.28, fontSize: 9.5, color: meta ? meta.color : '64748B', bold: true,
         }
       );
       slide.addText(slideData.title, {
-        x: 0.6, y: 0.58, w: 7.35, h: 0.68, fontSize: 22, color: '0B1B4A', bold: true,
+        x: 0.6, y: 0.56, w: 6.8, h: 0.68, fontSize: 21.5, color: '0B1B4A', bold: true,
       });
 
       const hasRightPanel = Boolean(slideImageUri || slideData.visualCue);

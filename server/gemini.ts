@@ -530,7 +530,16 @@ CRITICAL PEDAGOGICAL & STRUCTURAL RULES:
    - Slide 14 (\`layoutType: "activity"\`): Hands-on Activity & Daily Assignment — clear student challenge.
    - Slide 15 (\`layoutType: "answer_key"\`): Answer Key (Part 1: Q1 & Q2) — write "A1: ..." and "A2: ..." with clear, friendly explanations matching Slide 7 exactly!
    - Slide 16 (\`layoutType: "answer_key"\`): Answer Key (Part 2: Q3, Q4 & Q5) — write "A3: ...", "A4: ...", and "A5: ..." with clear, friendly explanations matching Slides 11–12 exactly!
-7. For EVERY slide, set \`imageKey\` to the single most engaging illustration from: "story", "definition", "concept", "examples", "question", "activity".`,
+7. For EVERY slide, set \`imageKey\` to the single most topic-relevant cartoon illustration from:
+   - Topic visuals (prefer these whenever the slide discusses that topic!):
+     - "vision" (computer vision, pixels, cameras, photos, face unlock, object detection)
+     - "speech" (voice, sound waves, microphones, smart speakers, captions, language/NLP)
+     - "ml_data" (machine learning, training data, datasets, sorting, labels, patterns, classification)
+     - "robotics" (robots, drones, sensors, automation, motors, self-driving)
+     - "genai" (generative AI, prompts, chatbots, creative art/writing/music AI)
+     - "ethics" (AI safety, privacy, fairness, bias, responsible AI, deepfakes, security)
+   - General classroom visuals: "story", "definition", "concept", "examples", "question", "activity".
+   Pick "question" on Ask the Class slides and match every topic slide to its closest cartoon illustration.`,
     input: JSON.stringify({
       className: params.className,
       subjectName: params.subjectName,
@@ -561,7 +570,20 @@ CRITICAL PEDAGOGICAL & STRUCTURAL RULES:
                 takeaway: { type: 'string' },
                 imageKey: {
                   type: 'string',
-                  enum: ['story', 'definition', 'concept', 'examples', 'question', 'activity'],
+                  enum: [
+                    'vision',
+                    'speech',
+                    'ml_data',
+                    'robotics',
+                    'genai',
+                    'ethics',
+                    'story',
+                    'definition',
+                    'concept',
+                    'examples',
+                    'question',
+                    'activity',
+                  ],
                 },
               },
               required: [

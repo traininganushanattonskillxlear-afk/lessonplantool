@@ -48,7 +48,25 @@ import type {
 } from './types/curriculum.ts';
 
 function WorkspaceApp() {
-  const { firebaseUser, profile, authReady, authError, isAdmin, isStaff, signInWithGoogle, logout, refreshProfile } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    authReady,
+    authError,
+    isEmailVerified,
+    isAdmin,
+    isStaff,
+    signInWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    resetPassword,
+    resendVerificationEmail,
+    refreshVerificationStatus,
+    clearAuthError,
+    logout,
+    refreshProfile,
+  } = useAuth();
+  const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
   const [mode, setMode] = useState<'student' | 'admin'>('student');
   const [studentNav, setStudentNav] = useState<StudentNavKey>('dashboard');
   const [adminNav, setAdminNav] = useState<AdminNavKey>('overview');
@@ -111,14 +129,37 @@ function WorkspaceApp() {
   }, [navKey, navRestoredKey, mode, adminNav, studentNav]);
 
   const loadWorkspaceData = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || !profile) return;
     setLoadingData(true);
     try {
-      const [cls, sub, chap, les, mine] = await Promise.all([
-        fetchClasses(isStaff).catch(() => []),
-        fetchSubjects(isStaff).catch(() => []),
-        fetchChapters(isStaff).catch(() => []),
-        fetchLessons(isStaff).catch(() => []),
+      // Probe classes first with the active role scope; if a stale claim ever denies staff listing,
+      // refresh the token once and retry or fall back to student-scoped reads to prevent 9-error cascades.
+      let effectiveStaff = isStaff;
+      let effectiveAdmin = isAdmin;
+      let cls: ClassLevel[] = [];
+      try {
+        cls = await fetchClasses(effectiveStaff);
+      } catch (firstErr) {
+        if (effectiveStaff) {
+          console.warn('Staff classes list denied; refreshing token once before retrying.');
+          await firebaseUser.getIdToken(true).catch(() => undefined);
+          try {
+            cls = await fetchClasses(true);
+          } catch {
+            effectiveStaff = false;
+            effectiveAdmin = false;
+            cls = await fetchClasses(false).catch(() => []);
+          }
+        } else {
+          console.warn('Failed to fetch classes:', firstErr);
+          cls = [];
+        }
+      }
+
+      const [sub, chap, les, mine] = await Promise.all([
+        fetchSubjects(effectiveStaff).catch(() => []),
+        fetchChapters(effectiveStaff).catch(() => []),
+        fetchLessons(effectiveStaff).catch(() => []),
         fetchStudentProgress(firebaseUser.uid).catch(() => []),
       ]);
       setClasses(cls);
@@ -127,41 +168,70 @@ function WorkspaceApp() {
       setLessons(les);
       setMyProgress(mine);
 
-      if (isStaff) {
+      if (effectiveStaff) {
         const [syl, top, usr, allProg, logs] = await Promise.all([
           fetchSyllabi().catch(() => []),
           fetchTopics(true).catch(() => []),
           fetchAllUsers().catch(() => []),
           fetchAllStudentProgress().catch(() => []),
-          isAdmin ? fetchAuditLogs().catch(() => []) : Promise.resolve([]),
+          effectiveAdmin ? fetchAuditLogs().catch(() => []) : Promise.resolve([]),
         ]);
         setSyllabi(syl);
         setTopics(top);
         setUsers(usr);
         setAllProgress(allProg);
         setAuditLogs(logs);
+      } else {
+        setSyllabi([]);
+        setTopics([]);
+        setUsers([]);
+        setAllProgress([]);
+        setAuditLogs([]);
       }
     } finally {
       setLoadingData(false);
     }
-  }, [firebaseUser, isStaff, isAdmin]);
+  }, [firebaseUser, profile, isStaff, isAdmin]);
 
   useEffect(() => {
-    if (authReady && firebaseUser) {
+    if (authReady && firebaseUser && profile) {
       void loadWorkspaceData();
     }
-  }, [authReady, firebaseUser, loadWorkspaceData]);
+  }, [authReady, firebaseUser, profile, loadWorkspaceData]);
+
+  // Keep multiple devices/tabs (including deployed Vercel app) synced without heavy real-time listeners
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile) return;
+    let lastSync = Date.now();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastSync > 60000) {
+        lastSync = Date.now();
+        void loadWorkspaceData();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [authReady, firebaseUser, profile, loadWorkspaceData]);
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+      <div className="min-h-screen bg-[#F4F8FC] flex items-center justify-center">
         <Loader2 className="w-6 h-6 text-[#0B1B4A] animate-spin" />
       </div>
     );
   }
 
   if (!firebaseUser || !profile) {
-    return <LandingPage onSignIn={() => void signInWithGoogle()} authError={authError} />;
+    return (
+      <LandingPage
+        onSignInGoogle={() => void signInWithGoogle()}
+        onSignInEmail={signInWithEmail}
+        onSignUpEmail={signUpWithEmail}
+        onResetPassword={resetPassword}
+        onClearAuthError={clearAuthError}
+        authError={authError}
+      />
+    );
   }
 
   const studentMenu: Array<{ key: StudentNavKey; label: string; icon: typeof LayoutDashboard }> = [
@@ -184,12 +254,21 @@ function WorkspaceApp() {
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
-      <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
+      {/* Subtle 5-color logo stripe along sidebar top */}
+      <div className="h-1 w-full flex shrink-0">
+        <div className="flex-1 bg-[#0B1B4A]" />
+        <div className="flex-1 bg-[#00A8E8]" />
+        <div className="flex-1 bg-[#F15A29]" />
+        <div className="flex-1 bg-[#7CB518]" />
+        <div className="flex-1 bg-[#FBB03B]" />
+      </div>
+
+      <div className="px-3 py-4 border-b border-slate-200/80 flex items-center justify-between gap-2 bg-white">
         <img
           src="/assets/aistudio/skillx_junior_aa8762b5.png"
           alt="NATTON SkillX Junior"
           referrerPolicy="no-referrer"
-          className="h-8 w-auto object-contain"
+          className="h-20 sm:h-24 w-auto max-w-[252px] object-contain"
         />
         <button
           onClick={() => setDrawerOpen(false)}
@@ -202,19 +281,19 @@ function WorkspaceApp() {
 
       {isStaff && (
         <div className="px-4 pt-4">
-          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#EEF4FB] rounded-lg">
             <button
               onClick={() => setMode('admin')}
-              className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                mode === 'admin' ? 'bg-white text-[#0B1B4A] shadow-sm' : 'text-slate-600'
+              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'admin' ? 'bg-[#0B1B4A] text-white shadow-xs' : 'text-[#0B1B4A]/70 hover:text-[#0B1B4A]'
               }`}
             >
               {isAdmin ? 'Admin' : 'Teacher'}
             </button>
             <button
               onClick={() => setMode('student')}
-              className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                mode === 'student' ? 'bg-white text-[#0B1B4A] shadow-sm' : 'text-slate-600'
+              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'student' ? 'bg-[#0B1B4A] text-white shadow-xs' : 'text-[#0B1B4A]/70 hover:text-[#0B1B4A]'
               }`}
             >
               Student View
@@ -233,13 +312,13 @@ function WorkspaceApp() {
                   setSearchQuery('');
                   setDrawerOpen(false);
                 }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
                   studentNav === item.key
-                    ? 'bg-[#0B1B4A] text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1B4A]'
+                    ? 'bg-[#0B1B4A] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-[#EEF4FB] hover:text-[#0B1B4A]'
                 }`}
               >
-                <item.icon className="w-4 h-4 shrink-0" />
+                <item.icon className={`w-4 h-4 shrink-0 ${studentNav === item.key ? 'text-[#00C2FF]' : ''}`} />
                 <span className="truncate">{item.label}</span>
               </button>
             ))
@@ -250,30 +329,30 @@ function WorkspaceApp() {
                   setAdminNav(item.key);
                   setDrawerOpen(false);
                 }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
                   adminNav === item.key
-                    ? 'bg-[#0B1B4A] text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1B4A]'
+                    ? 'bg-[#0B1B4A] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-[#EEF4FB] hover:text-[#0B1B4A]'
                 }`}
               >
-                <item.icon className="w-4 h-4 shrink-0" />
+                <item.icon className={`w-4 h-4 shrink-0 ${adminNav === item.key ? 'text-[#00C2FF]' : ''}`} />
                 <span className="truncate">{item.label}</span>
               </button>
             ))}
       </nav>
 
-      <div className="p-4 border-t border-slate-200 space-y-3">
+      <div className="p-4 border-t border-slate-200/80 bg-[#F8FBFF] space-y-3">
         <div className="px-2">
           <div className="text-sm font-semibold text-[#0B1B4A] truncate">{profile.name}</div>
-          <div className="text-xs text-slate-500 capitalize truncate">
+          <div className="text-xs text-[#0284C7] font-medium capitalize truncate">
             {profile.role.replace('_', ' ')}
           </div>
         </div>
         <button
           onClick={() => void logout()}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#0B1B4A] bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
         >
-          <LogOut className="w-3.5 h-3.5" />
+          <LogOut className="w-3.5 h-3.5 text-[#F15A29]" />
           Sign Out
         </button>
       </div>
@@ -281,16 +360,16 @@ function WorkspaceApp() {
   );
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex">
+    <div className="min-h-screen bg-[#F4F8FC] flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 bg-white border-r border-slate-200 fixed inset-y-0 left-0 z-20">
+      <aside className="hidden lg:block w-72 bg-white border-r border-slate-200/80 fixed inset-y-0 left-0 z-20">
         {renderSidebarContent()}
       </aside>
 
       {/* Mobile Drawer */}
       {drawerOpen && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div className="w-64 bg-white border-r border-slate-200 h-full shadow-xl">
+          <div className="w-72 bg-white border-r border-slate-200 h-full shadow-xl">
             {renderSidebarContent()}
           </div>
           <button
@@ -302,8 +381,15 @@ function WorkspaceApp() {
       )}
 
       {/* Main Content */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="sticky top-0 z-10 h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
+      <div className="flex-1 lg:pl-72 flex flex-col min-w-0">
+        <div className="h-1 w-full flex shrink-0 sticky top-0 z-20">
+          <div className="flex-1 bg-[#0B1B4A]" />
+          <div className="flex-1 bg-[#00A8E8]" />
+          <div className="flex-1 bg-[#F15A29]" />
+          <div className="flex-1 bg-[#7CB518]" />
+          <div className="flex-1 bg-[#FBB03B]" />
+        </div>
+        <header className="sticky top-1 z-10 h-20 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setDrawerOpen(true)}
@@ -312,7 +398,13 @@ function WorkspaceApp() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm font-semibold text-[#0B1B4A] truncate">
+            <img
+              src="/assets/aistudio/skillx_junior_aa8762b5.png"
+              alt="NATTON SkillX Junior"
+              referrerPolicy="no-referrer"
+              className="h-14 sm:h-16 w-auto object-contain lg:hidden shrink-0"
+            />
+            <div className="text-sm font-bold text-[#0B1B4A] truncate">
               {mode === 'admin'
                 ? adminMenu.find((m) => m.key === adminNav)?.label
                 : studentMenu.find((m) => m.key === studentNav)?.label}
@@ -321,24 +413,60 @@ function WorkspaceApp() {
 
           {mode === 'student' && (
             <div className="relative flex-1 max-w-sm">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-[#0284C7] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search class, chapter, or topic..."
-                className="w-full pl-9 pr-3 py-1.5 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0284C7]/30"
+                className="w-full pl-9 pr-3 py-1.5 text-sm bg-[#F4F8FC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]/35 focus:border-[#00A8E8]"
               />
             </div>
           )}
 
-          <div className="flex items-center gap-2 shrink-0 text-xs text-slate-500">
-            <BookOpen className="w-4 h-4 text-[#0284C7] hidden sm:block" />
+          <div className="flex items-center gap-2 shrink-0 text-xs text-slate-600 font-medium">
+            <BookOpen className="w-4 h-4 text-[#00A8E8] hidden sm:block" />
             <span className="hidden sm:inline">{profile.name}</span>
           </div>
         </header>
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+          {!isEmailVerified && (
+            <div className="mb-5 bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-3">
+              <span>
+                Please verify <strong>{firebaseUser.email}</strong> via the link sent to your inbox to confirm your account (required before receiving teacher or admin roles).
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshVerificationStatus().then((verified) => {
+                      setVerifyNotice(
+                        verified
+                          ? 'Email verified! Refreshing your access...'
+                          : 'Still awaiting verification. Click the link in your email inbox, then press Refresh Status.'
+                      );
+                    });
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-amber-300 text-[#0B1B4A] rounded-lg hover:bg-amber-100 cursor-pointer"
+                >
+                  Refresh Status
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void resendVerificationEmail()
+                      .then(() => setVerifyNotice('Verification email sent! Please check your inbox.'))
+                      .catch(() => setVerifyNotice('Could not send right now. Please try again in a moment.'));
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                >
+                  Resend Verification
+                </button>
+              </div>
+              {verifyNotice && <div className="w-full text-xs text-amber-800">{verifyNotice}</div>}
+            </div>
+          )}
           {loadingData && classes.length === 0 ? (
             <div className="py-20 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-[#0B1B4A]" />

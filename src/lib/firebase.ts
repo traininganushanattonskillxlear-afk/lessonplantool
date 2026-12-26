@@ -11,6 +11,18 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'traininganushanattonskillxlear@gmail.com';
+export const BOOTSTRAP_SUPER_ADMIN_EMAILS = [
+  'traininganushanattonskillxlear@gmail.com',
+  'juniornattonskillx@gmail.com',
+];
+
+export function isBootstrapSuperAdminEmail(
+  email?: string | null,
+  emailVerified?: boolean | null
+): boolean {
+  if (!emailVerified || !email) return false;
+  return BOOTSTRAP_SUPER_ADMIN_EMAILS.includes(email.toLowerCase());
+}
 
 export async function testFirestoreConnection(): Promise<boolean> {
   try {

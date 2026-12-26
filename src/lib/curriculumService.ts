@@ -29,8 +29,9 @@ import type {
   UserProfile,
   UserRole,
   VideoContent,
+  WeeklyWorksheet,
 } from '../types/curriculum.ts';
-import { db } from './firebase.ts';
+import { auth, db } from './firebase.ts';
 import { handleFirestoreError, OperationType } from './firestoreErrors.ts';
 
 function cleanId(prefix: string): string {
@@ -39,7 +40,153 @@ function cleanId(prefix: string): string {
 }
 
 function clampStr(val: unknown, maxLen: number): string {
-  return String(val ?? '').slice(0, maxLen);
+  const str = String(val ?? '');
+  if (str.length <= maxLen && str.length * 3 <= maxLen) return str;
+  const sliced = str.slice(0, maxLen);
+  if (typeof TextEncoder === 'undefined') return sliced;
+  const enc = new TextEncoder();
+  if (enc.encode(sliced).length <= maxLen) return sliced;
+  let bytes = 0;
+  let out = '';
+  for (const ch of sliced) {
+    const chBytes = enc.encode(ch).length;
+    if (bytes + chBytes > maxLen) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+function estimateJsonBytes(val: unknown): number {
+  try {
+    const s = JSON.stringify(val);
+    return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s).length : s.length;
+  } catch {
+    return -1;
+  }
+}
+
+function describeLessonPayload(payload: Record<string, unknown>) {
+  const stringLengths: Record<string, number> = {};
+  const listLengths: Record<string, number> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (typeof v === 'string') stringLengths[k] = v.length;
+    else if (Array.isArray(v)) listLengths[k] = v.length;
+  }
+  return {
+    keys: Object.keys(payload),
+    stringLengths,
+    listLengths,
+    approxBytes: estimateJsonBytes(payload),
+    hasPracticalMap: Boolean(
+      payload.practicalActivity &&
+        typeof payload.practicalActivity === 'object' &&
+        !Array.isArray(payload.practicalActivity)
+    ),
+    hasQualityMap: Boolean(
+      payload.qualityReport &&
+        typeof payload.qualityReport === 'object' &&
+        !Array.isArray(payload.qualityReport)
+    ),
+    classId: payload.classId,
+    subjectId: payload.subjectId,
+    chapterId: payload.chapterId,
+    status: payload.status,
+    dayNumber: payload.dayNumber,
+    versionNumber: payload.versionNumber,
+  };
+}
+
+const LESSON_ALLOWED_KEYS = new Set([
+  'syllabusId', 'classId', 'subjectId', 'chapterId', 'chapterName', 'chapterNumber',
+  'topicId', 'topicName', 'subtopic', 'dayNumber', 'scheduledDate', 'title',
+  'learningObjective', 'hook', 'story', 'thinkingQuestion', 'conceptIntro',
+  'definition', 'simplerExplanation', 'detailedExplanation', 'keyFeatures',
+  'examples', 'analogy', 'applications', 'misconceptions', 'keyTerms',
+  'takeaways', 'recap', 'thinkAboutIt', 'practicalActivity', 'quizQuestions',
+  'status', 'pptStatus', 'videoStatus',
+  'assignmentStatus', 'versionNumber', 'updatedBy', 'updatedByName',
+  'qualityReport', 'createdAt', 'updatedAt',
+]);
+
+const LESSON_REQUIRED_KEYS = [
+  'classId', 'subjectId', 'chapterId', 'dayNumber', 'title', 'status', 'versionNumber',
+];
+
+const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function validateLessonPayloadForRules(payload: Record<string, unknown>, docId: string): string[] {
+  const issues: string[] = [];
+  if (!ID_PATTERN.test(docId)) issues.push(`invalidDocId:${docId.length}`);
+  for (const k of LESSON_REQUIRED_KEYS) {
+    if (!(k in payload)) issues.push(`missingRequired:${k}`);
+  }
+  for (const k of Object.keys(payload)) {
+    if (!LESSON_ALLOWED_KEYS.has(k)) issues.push(`unexpectedKey:${k}`);
+  }
+  for (const k of ['classId', 'subjectId', 'chapterId']) {
+    if (typeof payload[k] !== 'string' || !ID_PATTERN.test(String(payload[k]))) {
+      issues.push(`invalidIdField:${k}`);
+    }
+  }
+  if (typeof payload.dayNumber !== 'number' || !Number.isInteger(payload.dayNumber) || payload.dayNumber < 1 || payload.dayNumber > 1000) {
+    issues.push(`invalidInt:dayNumber`);
+  }
+  if (typeof payload.versionNumber !== 'number' || !Number.isInteger(payload.versionNumber) || payload.versionNumber < 1 || payload.versionNumber > 10000) {
+    issues.push(`invalidInt:versionNumber`);
+  }
+  if (typeof payload.title !== 'string' || payload.title.length < 1 || payload.title.length > 300) {
+    issues.push(`invalidTitle:${String(payload.title ?? '').length}`);
+  }
+  if (!['draft', 'generating', 'ready', 'published', 'updated'].includes(String(payload.status))) {
+    issues.push(`invalidStatus:${String(payload.status)}`);
+  }
+  const maxStrs: Array<[string, number]> = [
+    ['syllabusId', 128], ['chapterName', 240], ['topicId', 128], ['topicName', 280],
+    ['subtopic', 320], ['scheduledDate', 120], ['learningObjective', 1200],
+    ['hook', 3000], ['story', 8000], ['thinkingQuestion', 1500],
+    ['conceptIntro', 3000], ['definition', 3000], ['simplerExplanation', 4000],
+    ['detailedExplanation', 32000], ['analogy', 4000], ['updatedBy', 128], ['updatedByName', 160],
+  ];
+  for (const [k, max] of maxStrs) {
+    if (k in payload && (typeof payload[k] !== 'string' || String(payload[k]).length > max)) {
+      issues.push(`invalidStr:${k}`);
+    }
+  }
+  const maxLists: Array<[string, number]> = [
+    ['keyFeatures', 25], ['examples', 25], ['applications', 25], ['misconceptions', 20],
+    ['keyTerms', 30], ['takeaways', 25], ['recap', 25], ['thinkAboutIt', 15], ['quizQuestions', 20],
+  ];
+  for (const [k, max] of maxLists) {
+    if (k in payload && (!Array.isArray(payload[k]) || (payload[k] as unknown[]).length > max)) {
+      issues.push(`invalidList:${k}`);
+    }
+  }
+  const approxBytes = estimateJsonBytes(payload);
+  if (approxBytes > 950000) issues.push(`payloadTooLarge:${approxBytes}`);
+  return issues;
+}
+
+async function refreshAuthTokenClaims(): Promise<{
+  tokenEmailVerified: boolean;
+  tokenHasEmail: boolean;
+  emailLowerMatchesBootstrap: boolean;
+}> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { tokenEmailVerified: false, tokenHasEmail: false, emailLowerMatchesBootstrap: false };
+  }
+  await user.reload().catch(() => undefined);
+  await user.getIdToken(true).catch(() => undefined);
+  const tokenResult = await user.getIdTokenResult().catch(() => null);
+  const claims = tokenResult?.claims ?? {};
+  const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : '';
+  return {
+    tokenEmailVerified: claims.email_verified === true,
+    tokenHasEmail: email.length > 0,
+    emailLowerMatchesBootstrap:
+      email === 'traininganushanattonskillxlear@gmail.com' || email === 'juniornattonskillx@gmail.com',
+  };
 }
 
 function clampInt(val: unknown, minVal: number, maxVal: number, fallback: number): number {
@@ -57,8 +204,22 @@ function clampArray<T>(val: unknown, maxLen: number): T[] {
   return Array.isArray(val) ? (val.slice(0, maxLen) as T[]) : [];
 }
 
+function isFirestoreTimestampLike(val: unknown): boolean {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      typeof (val as { toDate?: unknown }).toDate === 'function'
+  );
+}
+
 function deepStripUndefined<T>(val: T): T {
   if (val === undefined || val === null) return val;
+  if (typeof val === 'number') {
+    return (Number.isFinite(val) ? val : 0) as unknown as T;
+  }
+  if (val instanceof Date || isFirestoreTimestampLike(val)) {
+    return val;
+  }
   if (Array.isArray(val)) {
     return val
       .filter((item) => item !== undefined)
@@ -76,14 +237,6 @@ function deepStripUndefined<T>(val: T): T {
   return val;
 }
 
-function isFirestoreTimestampLike(val: unknown): boolean {
-  return Boolean(
-    val &&
-      typeof val === 'object' &&
-      typeof (val as { toDate?: unknown }).toDate === 'function'
-  );
-}
-
 function sanitizeLessonPayload(
   data: Record<string, unknown>
 ): Record<string, unknown> {
@@ -91,12 +244,12 @@ function sanitizeLessonPayload(
     classId: sanitizeDocId(data.classId),
     subjectId: sanitizeDocId(data.subjectId),
     chapterId: sanitizeDocId(data.chapterId),
-    dayNumber: clampInt(data.dayNumber, 1, 365, 1),
-    title: clampStr(data.title || 'Untitled Lesson', 200) || 'Untitled Lesson',
+    dayNumber: clampInt(data.dayNumber, 1, 1000, 1),
+    title: clampStr(data.title || 'Untitled Lesson', 300) || 'Untitled Lesson',
     status: ['draft', 'generating', 'ready', 'published', 'updated'].includes(String(data.status))
       ? String(data.status)
       : 'draft',
-    versionNumber: clampInt(data.versionNumber, 1, 500, 1),
+    versionNumber: clampInt(data.versionNumber, 1, 10000, 1),
   };
 
   const optIds: Array<[string, number]> = [
@@ -106,25 +259,26 @@ function sanitizeLessonPayload(
   ];
   for (const [k, max] of optIds) {
     if (typeof data[k] === 'string' && data[k]) {
-      out[k] = sanitizeDocId(data[k], max);
+      const cleaned = sanitizeDocId(data[k], max);
+      if (cleaned) out[k] = cleaned;
     }
   }
 
   const optStrings: Array<[string, number]> = [
-    ['chapterName', 180],
-    ['topicName', 200],
-    ['subtopic', 240],
-    ['scheduledDate', 80],
-    ['learningObjective', 600],
-    ['hook', 1500],
-    ['story', 4000],
-    ['thinkingQuestion', 800],
-    ['conceptIntro', 1500],
-    ['definition', 1500],
-    ['simplerExplanation', 2000],
-    ['detailedExplanation', 16000],
-    ['analogy', 2000],
-    ['updatedByName', 120],
+    ['chapterName', 240],
+    ['topicName', 280],
+    ['subtopic', 320],
+    ['scheduledDate', 120],
+    ['learningObjective', 1200],
+    ['hook', 3000],
+    ['story', 8000],
+    ['thinkingQuestion', 1500],
+    ['conceptIntro', 3000],
+    ['definition', 3000],
+    ['simplerExplanation', 4000],
+    ['detailedExplanation', 32000],
+    ['analogy', 4000],
+    ['updatedByName', 160],
   ];
   for (const [k, max] of optStrings) {
     if (data[k] !== undefined && data[k] !== null) {
@@ -133,19 +287,19 @@ function sanitizeLessonPayload(
   }
 
   if (data.chapterNumber !== undefined && data.chapterNumber !== null) {
-    out.chapterNumber = clampInt(data.chapterNumber, 1, 200, 1);
+    out.chapterNumber = clampInt(data.chapterNumber, 1, 500, 1);
   }
 
   const optLists: Array<[string, number]> = [
-    ['keyFeatures', 20],
-    ['examples', 20],
-    ['applications', 20],
-    ['misconceptions', 15],
-    ['keyTerms', 25],
-    ['takeaways', 20],
-    ['recap', 20],
-    ['thinkAboutIt', 10],
-    ['quizQuestions', 15],
+    ['keyFeatures', 25],
+    ['examples', 25],
+    ['applications', 25],
+    ['misconceptions', 20],
+    ['keyTerms', 30],
+    ['takeaways', 25],
+    ['recap', 25],
+    ['thinkAboutIt', 15],
+    ['quizQuestions', 20],
   ];
   for (const [k, max] of optLists) {
     if (Array.isArray(data[k])) {
@@ -173,6 +327,106 @@ function sanitizeLessonPayload(
   return out;
 }
 
+function sanitizePptPayload(lessonId: string, data: Record<string, unknown>) {
+  const cleanLessonId = sanitizeDocId(lessonId) || sanitizeDocId(data.lessonId);
+  const rawSlides = clampArray(data.slides, 24)
+    .map((item) => (item && typeof item === 'object' && !Array.isArray(item) ? deepStripUndefined(item) : null))
+    .filter((item): item is Record<string, unknown> => Boolean(item));
+  return {
+    lessonId: cleanLessonId,
+    classId: sanitizeDocId(data.classId) || 'class_4',
+    status: ['ready', 'published', 'draft'].includes(String(data.status))
+      ? (String(data.status) as PptContent['status'])
+      : 'ready',
+    slides: rawSlides,
+  };
+}
+
+function sanitizeVideoPayload(lessonId: string, data: Record<string, unknown>) {
+  const cleanLessonId = sanitizeDocId(lessonId) || sanitizeDocId(data.lessonId);
+  const rawScenes = clampArray(data.scenes, 24)
+    .map((item) => (item && typeof item === 'object' && !Array.isArray(item) ? deepStripUndefined(item) : null))
+    .filter((item): item is Record<string, unknown> => Boolean(item));
+  const out: Record<string, unknown> = {
+    lessonId: cleanLessonId,
+    classId: sanitizeDocId(data.classId) || 'class_4',
+    durationMinutes: Number.isFinite(Number(data.durationMinutes)) ? Number(data.durationMinutes) : 3,
+    status: ['ready', 'published', 'draft'].includes(String(data.status))
+      ? String(data.status)
+      : 'ready',
+    scenes: rawScenes,
+  };
+  if (data.voiceoverTone !== undefined && data.voiceoverTone !== null) {
+    out.voiceoverTone = clampStr(data.voiceoverTone, 120);
+  }
+  return out;
+}
+
+function sanitizeAssignmentPayload(lessonId: string, data: Record<string, unknown>) {
+  const cleanLessonId = sanitizeDocId(lessonId) || sanitizeDocId(data.lessonId);
+  return {
+    lessonId: cleanLessonId,
+    classId: sanitizeDocId(data.classId) || 'class_4',
+    status: ['ready', 'published', 'draft'].includes(String(data.status))
+      ? String(data.status)
+      : 'ready',
+    difficulty: clampStr(data.difficulty || 'Moderate', 40),
+    remember: deepStripUndefined(clampArray(data.remember, 10)),
+    understand: deepStripUndefined(clampArray(data.understand, 10)),
+    apply: deepStripUndefined(clampArray(data.apply, 10)),
+    think: deepStripUndefined(clampArray(data.think, 10)),
+    creativeActivity:
+      data.creativeActivity && typeof data.creativeActivity === 'object' && !Array.isArray(data.creativeActivity)
+        ? deepStripUndefined(data.creativeActivity)
+        : {},
+  };
+}
+
+function sanitizeAnswerKeyPayload(lessonId: string, data: Record<string, unknown>) {
+  const cleanLessonId = sanitizeDocId(lessonId) || sanitizeDocId(data.lessonId);
+  const out: Record<string, unknown> = {
+    lessonId: cleanLessonId,
+    answers: deepStripUndefined(clampArray(data.answers, 30)),
+  };
+  if (data.gradingNotes !== undefined && data.gradingNotes !== null) {
+    out.gradingNotes = clampStr(data.gradingNotes, 2000);
+  }
+  return out;
+}
+
+function sanitizeWeeklyWorksheetPayload(
+  lessonId: string,
+  classId: string,
+  status: 'ready' | 'published' | 'draft',
+  data: Record<string, unknown>
+) {
+  const cleanLessonId = sanitizeDocId(lessonId) || sanitizeDocId(data.lessonId);
+  const out: Record<string, unknown> = {
+    lessonId: cleanLessonId,
+    classId: sanitizeDocId(classId || data.classId) || 'class_4',
+    status: ['ready', 'published', 'draft'].includes(status) ? status : 'ready',
+    title: clampStr(data.title || 'Sunday Weekly Worksheet', 240) || 'Sunday Weekly Worksheet',
+    weekLabel: clampStr(data.weekLabel || 'Weekly Assignment', 160),
+    totalMarks: clampInt(data.totalMarks, 0, 500, 20),
+    mcqs: deepStripUndefined(clampArray(data.mcqs, 30)),
+    fillInTheBlanks: deepStripUndefined(clampArray(data.fillInTheBlanks, 30)),
+    trueFalse: deepStripUndefined(clampArray(data.trueFalse, 30)),
+    matchFollowing: deepStripUndefined(clampArray(data.matchFollowing, 20)),
+    shortQuestions: deepStripUndefined(clampArray(data.shortQuestions, 20)),
+    applicationQuestions: deepStripUndefined(clampArray(data.applicationQuestions, 20)),
+  };
+  if (Array.isArray(data.topicsCovered)) {
+    out.topicsCovered = clampArray(data.topicsCovered, 20).map((t) => clampStr(t, 160));
+  }
+  if (data.instructions !== undefined && data.instructions !== null) {
+    out.instructions = clampStr(data.instructions, 1200);
+  }
+  if (Array.isArray(data.wordBank)) {
+    out.wordBank = clampArray(data.wordBank, 40).map((w) => clampStr(w, 80));
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------
 // Users & Roles
 // ------------------------------------------------------------------
@@ -187,7 +441,17 @@ export async function upsertUserProfile(params: {
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const data = snap.data() as UserProfile;
-      // If email is bootstrap admin and role isn't super_admin yet, leave as is (rules check bootstrap email)
+      if (params.isBootstrapSuperAdmin && data.role !== 'super_admin') {
+        try {
+          await updateDoc(ref, {
+            role: 'super_admin',
+            updatedAt: serverTimestamp(),
+          });
+          return { ...data, role: 'super_admin' };
+        } catch {
+          return { ...data, role: 'super_admin' };
+        }
+      }
       return data;
     }
     const profile: UserProfile = {
@@ -518,10 +782,14 @@ export async function saveLesson(
   existingId?: string,
   versionMeta?: { label: string; authorId: string; authorName: string }
 ): Promise<string> {
-  const id = existingId || cleanId('les');
+  const id = sanitizeDocId(existingId || cleanId('les')) || cleanId('les');
   const ref = doc(db, 'lessons', id);
   const sanitized = sanitizeLessonPayload(data as unknown as Record<string, unknown>);
-  let currentPath = `lessons/${id}`;
+  const currentPath = `lessons/${id}`;
+  let step = existingId ? 'updateDoc' : 'create_setDoc';
+  let diagPayload: Record<string, unknown> = sanitized;
+  let tokenDiag: Awaited<ReturnType<typeof refreshAuthTokenClaims>> | null = null;
+  let docExists: boolean | null = null;
   try {
     if (existingId) {
       try {
@@ -531,10 +799,23 @@ export async function saveLesson(
         });
       } catch (updateErr) {
         const errCode = (updateErr as { code?: string } | null)?.code;
-        if (errCode !== 'permission-denied') throw updateErr;
-        // Self-heal legacy docs that may contain stray keys (e.g. `id`) or missing/invalid createdAt
+        if (errCode !== 'permission-denied' && errCode !== 'not-found') throw updateErr;
+        // Refresh JWT token first in case the cached session claim was stale
+        if (errCode === 'permission-denied') {
+          tokenDiag = await refreshAuthTokenClaims();
+        }
+        // Self-heal missing or legacy lesson docs that may hold stray keys or invalid createdAt
+        console.warn('[saveLesson] Falling back to self-heal setDoc', {
+          lessonId: id,
+          errCode,
+          tokenDiag,
+          patch: describeLessonPayload(sanitized),
+        });
+        step = 'self_heal_getDoc';
         const snap = await getDoc(ref);
+        docExists = snap.exists();
         if (!snap.exists()) {
+          step = 'self_heal_create_setDoc';
           await setDoc(ref, {
             ...sanitized,
             createdAt: serverTimestamp(),
@@ -543,43 +824,98 @@ export async function saveLesson(
         } else {
           const existingData = snap.data() as Record<string, unknown>;
           const cleanMerged = sanitizeLessonPayload({ ...existingData, ...sanitized });
-          const preservedCreatedAt = isFirestoreTimestampLike(existingData.createdAt)
-            ? existingData.createdAt
-            : serverTimestamp();
-          await setDoc(ref, {
-            ...cleanMerged,
-            createdAt: preservedCreatedAt,
-            updatedAt: serverTimestamp(),
-          });
+          diagPayload = cleanMerged;
+          const hadTimestamp = isFirestoreTimestampLike(existingData.createdAt);
+          const preservedCreatedAt = hadTimestamp ? existingData.createdAt : serverTimestamp();
+          step = 'self_heal_merge_setDoc';
+          try {
+            await setDoc(ref, {
+              ...cleanMerged,
+              createdAt: preservedCreatedAt,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (healErr) {
+            const healCode = (healErr as { code?: string } | null)?.code;
+            if (healCode !== 'permission-denied' || !hadTimestamp) throw healErr;
+            // Final self-heal: refresh createdAt to serverTimestamp if legacy timestamp failed equality
+            console.warn('[saveLesson] Retrying self-heal setDoc with fresh createdAt', {
+              lessonId: id,
+              healCode,
+              tokenDiag,
+            });
+            step = 'self_heal_fresh_createdAt_setDoc';
+            await setDoc(ref, {
+              ...cleanMerged,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       }
     } else {
-      await setDoc(ref, {
-        ...sanitized,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(ref, {
+          ...sanitized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (createErr) {
+        const errCode = (createErr as { code?: string } | null)?.code;
+        if (errCode !== 'permission-denied') throw createErr;
+        tokenDiag = await refreshAuthTokenClaims();
+        step = 'create_retry_after_token_refresh';
+        await setDoc(ref, {
+          ...sanitized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
     if (versionMeta) {
-      const verId = cleanId('ver');
-      currentPath = `lessons/${id}/versions/${verId}`;
-      await setDoc(doc(db, 'lessons', id, 'versions', verId), {
-        lessonId: id,
-        versionNumber: clampInt(sanitized.versionNumber, 1, 500, 1),
-        label: clampStr(versionMeta.label, 120),
-        authorId: versionMeta.authorId,
-        authorName: clampStr(versionMeta.authorName, 120),
-        title: clampStr(sanitized.title, 200),
-        definition: clampStr(sanitized.definition, 1500),
-        hook: clampStr(sanitized.hook, 1500),
-        story: clampStr(sanitized.story, 4000),
-        detailedExplanation: clampStr(sanitized.detailedExplanation, 16000),
-        createdAt: serverTimestamp(),
-      });
+      try {
+        const verId = cleanId('ver');
+        await setDoc(doc(db, 'lessons', id, 'versions', verId), {
+          lessonId: id,
+          versionNumber: clampInt(sanitized.versionNumber, 1, 10000, 1),
+          label: clampStr(versionMeta.label, 160),
+          authorId: sanitizeDocId(versionMeta.authorId),
+          authorName: clampStr(versionMeta.authorName, 160),
+          title: clampStr(sanitized.title, 300),
+          definition: clampStr(sanitized.definition, 3000),
+          hook: clampStr(sanitized.hook, 3000),
+          story: clampStr(sanitized.story, 8000),
+          detailedExplanation: clampStr(sanitized.detailedExplanation, 32000),
+          createdAt: serverTimestamp(),
+        });
+      } catch (verErr) {
+        console.warn('[saveLesson] Version snapshot skipped:', verErr);
+      }
     }
     return id;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, currentPath);
+    if (!tokenDiag) {
+      tokenDiag = await refreshAuthTokenClaims().catch(() => null);
+    }
+    const ruleFailures = validateLessonPayloadForRules(diagPayload, id);
+    console.warn('[saveLesson] Write failed', {
+      lessonId: id,
+      step,
+      docExists,
+      tokenDiag,
+      ruleFailures,
+      code: (error as { code?: string } | null)?.code,
+      message: error instanceof Error ? error.message : String(error),
+      payload: describeLessonPayload(diagPayload),
+    });
+    handleFirestoreError(error, OperationType.WRITE, currentPath, {
+      step,
+      docExists,
+      tokenEmailVerified: tokenDiag?.tokenEmailVerified ?? null,
+      tokenHasEmail: tokenDiag?.tokenHasEmail ?? null,
+      emailLowerMatchesBootstrap: tokenDiag?.emailLowerMatchesBootstrap ?? null,
+      ruleFailures,
+      approxBytes: estimateJsonBytes(diagPayload),
+    });
   }
 }
 
@@ -615,17 +951,20 @@ export async function fetchPptContent(lessonId: string): Promise<PptContent | nu
 }
 
 export async function savePptContent(data: Omit<PptContent, 'updatedAt'>) {
-  const lessonId = sanitizeDocId(data.lessonId);
+  const payload = sanitizePptPayload(data.lessonId, data as unknown as Record<string, unknown>);
+  const approxBytes = estimateJsonBytes(payload);
+  if (approxBytes > 920000) {
+    throw new Error(
+      'This PPT deck is too large for cloud sync because of large uploaded slide images. Use smaller images or switch a slide to a built-in cartoon illustration.'
+    );
+  }
   try {
-    await setDoc(doc(db, 'ppt_content', lessonId), {
-      lessonId,
-      classId: sanitizeDocId(data.classId),
-      status: ['ready', 'published', 'draft'].includes(data.status) ? data.status : 'ready',
-      slides: clampArray(data.slides, 24),
+    await setDoc(doc(db, 'ppt_content', payload.lessonId), {
+      ...payload,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `ppt_content/${lessonId}`);
+    handleFirestoreError(error, OperationType.WRITE, `ppt_content/${payload.lessonId}`);
   }
 }
 
@@ -639,18 +978,13 @@ export async function fetchVideoContent(lessonId: string): Promise<VideoContent 
 }
 
 export async function saveVideoContent(data: Omit<VideoContent, 'updatedAt'>) {
-  const lessonId = sanitizeDocId(data.lessonId);
-  const payload: Record<string, unknown> = {
-    lessonId,
-    classId: sanitizeDocId(data.classId),
-    durationMinutes: Number.isFinite(Number(data.durationMinutes)) ? Number(data.durationMinutes) : 3,
-    status: ['ready', 'published', 'draft'].includes(data.status) ? data.status : 'ready',
-    scenes: clampArray(data.scenes, 24),
-    updatedAt: serverTimestamp(),
-  };
-  if (data.voiceoverTone !== undefined) payload.voiceoverTone = clampStr(data.voiceoverTone, 120);
+  const payload = sanitizeVideoPayload(data.lessonId, data as unknown as Record<string, unknown>);
+  const lessonId = String(payload.lessonId);
   try {
-    await setDoc(doc(db, 'video_content', lessonId), payload);
+    await setDoc(doc(db, 'video_content', lessonId), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `video_content/${lessonId}`);
   }
@@ -666,23 +1000,14 @@ export async function fetchAssignment(lessonId: string): Promise<Assignment | nu
 }
 
 export async function saveAssignment(data: Omit<Assignment, 'updatedAt'>) {
-  const lessonId = sanitizeDocId(data.lessonId);
+  const payload = sanitizeAssignmentPayload(data.lessonId, data as unknown as Record<string, unknown>);
   try {
-    await setDoc(doc(db, 'assignments', lessonId), {
-      lessonId,
-      classId: sanitizeDocId(data.classId),
-      status: ['ready', 'published', 'draft'].includes(data.status) ? data.status : 'ready',
-      difficulty: clampStr(data.difficulty || 'Moderate', 40),
-      remember: clampArray(data.remember, 10),
-      understand: clampArray(data.understand, 10),
-      apply: clampArray(data.apply, 10),
-      think: clampArray(data.think, 10),
-      creativeActivity:
-        data.creativeActivity && typeof data.creativeActivity === 'object' ? data.creativeActivity : {},
+    await setDoc(doc(db, 'assignments', payload.lessonId), {
+      ...payload,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `assignments/${lessonId}`);
+    handleFirestoreError(error, OperationType.WRITE, `assignments/${payload.lessonId}`);
   }
 }
 
@@ -696,50 +1021,97 @@ export async function fetchAnswerKey(lessonId: string): Promise<AnswerKey | null
 }
 
 export async function saveAnswerKey(data: Omit<AnswerKey, 'updatedAt'>) {
-  const lessonId = sanitizeDocId(data.lessonId);
-  const payload: Record<string, unknown> = {
-    lessonId,
-    answers: clampArray(data.answers, 30),
-    updatedAt: serverTimestamp(),
-  };
-  if (data.gradingNotes !== undefined) payload.gradingNotes = clampStr(data.gradingNotes, 2000);
+  const payload = sanitizeAnswerKeyPayload(data.lessonId, data as unknown as Record<string, unknown>);
+  const lessonId = String(payload.lessonId);
   try {
-    await setDoc(doc(db, 'answer_keys', lessonId), payload);
+    await setDoc(doc(db, 'answer_keys', lessonId), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `answer_keys/${lessonId}`);
   }
 }
 
-export async function publishLessonBundle(lesson: Lesson, actor: { uid: string; name: string }) {
+export async function fetchWeeklyWorksheet(lessonId: string): Promise<WeeklyWorksheet | null> {
+  const cleanIdVal = sanitizeDocId(lessonId);
+  if (!cleanIdVal) return null;
   try {
-    const lessonRef = doc(db, 'lessons', lesson.id);
-    const [pptSnap, vidSnap, assignSnap] = await Promise.all([
-      lesson.pptStatus === 'ready' ? getDoc(doc(db, 'ppt_content', lesson.id)) : Promise.resolve(null),
-      lesson.videoStatus === 'ready' ? getDoc(doc(db, 'video_content', lesson.id)) : Promise.resolve(null),
-      lesson.assignmentStatus === 'ready' ? getDoc(doc(db, 'assignments', lesson.id)) : Promise.resolve(null),
-    ]);
+    const snap = await getDoc(doc(db, 'weekly_worksheets', cleanIdVal));
+    return snap.exists() ? (snap.data() as WeeklyWorksheet) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `weekly_worksheets/${cleanIdVal}`);
+  }
+}
 
-    const batch = writeBatch(db);
-    batch.update(lessonRef, {
-      status: 'published',
-      updatedBy: sanitizeDocId(actor.uid),
-      updatedByName: clampStr(actor.name, 120),
+export async function saveWeeklyWorksheet(params: {
+  lessonId: string;
+  classId: string;
+  status: 'ready' | 'published' | 'draft';
+  worksheet: WeeklyWorksheet;
+}) {
+  const payload = sanitizeWeeklyWorksheetPayload(
+    params.lessonId,
+    params.classId,
+    params.status,
+    params.worksheet as unknown as Record<string, unknown>
+  );
+  const lessonId = String(payload.lessonId);
+  try {
+    await setDoc(doc(db, 'weekly_worksheets', lessonId), {
+      ...payload,
       updatedAt: serverTimestamp(),
     });
-    if (pptSnap?.exists()) {
-      batch.update(doc(db, 'ppt_content', lesson.id), {
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `weekly_worksheets/${lessonId}`);
+  }
+}
+
+export async function publishLessonBundle(lesson: Lesson, actor: { uid: string; name: string }) {
+  const cleanIdVal = sanitizeDocId(lesson.id);
+  let currentPath = `lessons/${cleanIdVal}`;
+  try {
+    const lessonRef = doc(db, 'lessons', cleanIdVal);
+    // Always inspect all paired asset docs regardless of stale flags on the lesson doc
+    const [pptSnap, vidSnap, assignSnap, weeklySnap] = await Promise.all([
+      getDoc(doc(db, 'ppt_content', cleanIdVal)),
+      getDoc(doc(db, 'video_content', cleanIdVal)),
+      getDoc(doc(db, 'assignments', cleanIdVal)),
+      getDoc(doc(db, 'weekly_worksheets', cleanIdVal)),
+    ]);
+
+    const lessonStatusPatch: Record<string, unknown> = {
+      status: 'published',
+      updatedBy: sanitizeDocId(actor.uid),
+      updatedByName: clampStr(actor.name, 160),
+      updatedAt: serverTimestamp(),
+      ...(pptSnap.exists() ? { pptStatus: 'ready' } : {}),
+      ...(vidSnap.exists() ? { videoStatus: 'ready' } : {}),
+      ...(assignSnap.exists() ? { assignmentStatus: 'ready' } : {}),
+    };
+
+    const batch = writeBatch(db);
+    batch.update(lessonRef, lessonStatusPatch);
+    if (pptSnap.exists()) {
+      batch.update(doc(db, 'ppt_content', cleanIdVal), {
         status: 'published',
         updatedAt: serverTimestamp(),
       });
     }
-    if (vidSnap?.exists()) {
-      batch.update(doc(db, 'video_content', lesson.id), {
+    if (vidSnap.exists()) {
+      batch.update(doc(db, 'video_content', cleanIdVal), {
         status: 'published',
         updatedAt: serverTimestamp(),
       });
     }
-    if (assignSnap?.exists()) {
-      batch.update(doc(db, 'assignments', lesson.id), {
+    if (assignSnap.exists()) {
+      batch.update(doc(db, 'assignments', cleanIdVal), {
+        status: 'published',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (weeklySnap.exists()) {
+      batch.update(doc(db, 'weekly_worksheets', cleanIdVal), {
         status: 'published',
         updatedAt: serverTimestamp(),
       });
@@ -748,8 +1120,15 @@ export async function publishLessonBundle(lesson: Lesson, actor: { uid: string; 
       await batch.commit();
     } catch (batchErr) {
       const errCode = (batchErr as { code?: string } | null)?.code;
-      if (errCode !== 'permission-denied') throw batchErr;
-      // Self-heal legacy lesson docs with stray keys before retrying publish
+      if (errCode !== 'permission-denied' && errCode !== 'not-found') throw batchErr;
+      const tokenDiag = errCode === 'permission-denied' ? await refreshAuthTokenClaims() : null;
+      console.warn('[publishLessonBundle] Batch failed, running per-document self-heal', {
+        lessonId: cleanIdVal,
+        errCode,
+        tokenDiag,
+      });
+
+      currentPath = `lessons/${cleanIdVal}`;
       const lessonSnap = await getDoc(lessonRef);
       if (!lessonSnap.exists()) throw batchErr;
       const existingData = lessonSnap.data() as Record<string, unknown>;
@@ -757,41 +1136,88 @@ export async function publishLessonBundle(lesson: Lesson, actor: { uid: string; 
         ...existingData,
         status: 'published',
         updatedBy: sanitizeDocId(actor.uid),
-        updatedByName: clampStr(actor.name, 120),
+        updatedByName: clampStr(actor.name, 160),
+        ...(pptSnap.exists() ? { pptStatus: 'ready' } : {}),
+        ...(vidSnap.exists() ? { videoStatus: 'ready' } : {}),
+        ...(assignSnap.exists() ? { assignmentStatus: 'ready' } : {}),
       });
-      await setDoc(lessonRef, {
-        ...cleanMerged,
-        createdAt: existingData.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      const assetUpdates: Promise<unknown>[] = [];
-      if (pptSnap?.exists()) {
-        assetUpdates.push(
-          updateDoc(doc(db, 'ppt_content', lesson.id), { status: 'published', updatedAt: serverTimestamp() })
-        );
+      const hadTimestamp = isFirestoreTimestampLike(existingData.createdAt);
+      try {
+        await setDoc(lessonRef, {
+          ...cleanMerged,
+          createdAt: hadTimestamp ? existingData.createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (healErr) {
+        const healCode = (healErr as { code?: string } | null)?.code;
+        if (healCode !== 'permission-denied' || !hadTimestamp) throw healErr;
+        await setDoc(lessonRef, {
+          ...cleanMerged,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       }
-      if (vidSnap?.exists()) {
-        assetUpdates.push(
-          updateDoc(doc(db, 'video_content', lesson.id), { status: 'published', updatedAt: serverTimestamp() })
-        );
+
+      if (pptSnap.exists()) {
+        currentPath = `ppt_content/${cleanIdVal}`;
+        const cleanedPpt = sanitizePptPayload(cleanIdVal, {
+          ...(pptSnap.data() as Record<string, unknown>),
+          classId: cleanMerged.classId,
+          status: 'published',
+        });
+        await setDoc(doc(db, 'ppt_content', cleanIdVal), {
+          ...cleanedPpt,
+          updatedAt: serverTimestamp(),
+        });
       }
-      if (assignSnap?.exists()) {
-        assetUpdates.push(
-          updateDoc(doc(db, 'assignments', lesson.id), { status: 'published', updatedAt: serverTimestamp() })
-        );
+      if (vidSnap.exists()) {
+        currentPath = `video_content/${cleanIdVal}`;
+        const cleanedVid = sanitizeVideoPayload(cleanIdVal, {
+          ...(vidSnap.data() as Record<string, unknown>),
+          classId: cleanMerged.classId,
+          status: 'published',
+        });
+        await setDoc(doc(db, 'video_content', cleanIdVal), {
+          ...cleanedVid,
+          updatedAt: serverTimestamp(),
+        });
       }
-      await Promise.all(assetUpdates);
+      if (assignSnap.exists()) {
+        currentPath = `assignments/${cleanIdVal}`;
+        const cleanedAssign = sanitizeAssignmentPayload(cleanIdVal, {
+          ...(assignSnap.data() as Record<string, unknown>),
+          classId: cleanMerged.classId,
+          status: 'published',
+        });
+        await setDoc(doc(db, 'assignments', cleanIdVal), {
+          ...cleanedAssign,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (weeklySnap.exists()) {
+        currentPath = `weekly_worksheets/${cleanIdVal}`;
+        const cleanedWeekly = sanitizeWeeklyWorksheetPayload(
+          cleanIdVal,
+          String(cleanMerged.classId || lesson.classId || 'class_4'),
+          'published',
+          weeklySnap.data() as Record<string, unknown>
+        );
+        await setDoc(doc(db, 'weekly_worksheets', cleanIdVal), {
+          ...cleanedWeekly,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
     await logAuditEvent({
       actorId: actor.uid,
       actorName: actor.name,
       action: 'lesson_published',
       targetType: 'lesson',
-      targetId: lesson.id,
+      targetId: cleanIdVal,
       summary: `Published Day ${lesson.dayNumber}: ${lesson.title}`,
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `lessons/${lesson.id}`);
+    handleFirestoreError(error, OperationType.WRITE, currentPath);
   }
 }
 

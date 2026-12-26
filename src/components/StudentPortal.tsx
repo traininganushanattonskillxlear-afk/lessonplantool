@@ -2,6 +2,7 @@ import {
   ArrowRight,
   Bookmark,
   BookOpen,
+  CalendarCheck2,
   ClipboardCheck,
   Download,
   FileArchive,
@@ -21,6 +22,13 @@ import {
   fetchVideoContent,
   updateUserProfile,
 } from '../lib/curriculumService.ts';
+import {
+  buildSaturdayHomework,
+  buildSundayPreRead,
+  findPairedSaturdayLesson,
+  findPairedSundayLesson,
+  getLessonWeekendLabel,
+} from '../lib/weekendPrep.ts';
 import type {
   Chapter,
   ClassLevel,
@@ -104,7 +112,7 @@ export function StudentPortal({
 
   const [activeLessonId, setActiveLessonId] = useState<string | null>(saved.activeLessonId || null);
   const [activeLessonTab, setActiveLessonTab] = useState<LessonViewerTab>(
-    saved.activeLessonTab || 'theory'
+    saved.activeLessonTab || 'all'
   );
 
   useEffect(() => {
@@ -172,7 +180,7 @@ export function StudentPortal({
     });
   }, [searchQuery, publishedLessons, classes, subjects]);
 
-  const openLesson = (lessonId: string, tab: LessonViewerTab = 'theory') => {
+  const openLesson = (lessonId: string, tab: LessonViewerTab = 'all') => {
     setActiveLessonTab(tab);
     setActiveLessonId(lessonId);
   };
@@ -226,6 +234,8 @@ export function StudentPortal({
         classNameLabel={clsLabel}
         subjectNameLabel={subLabel}
         chapterLessons={currentLessons.filter((l) => l.chapterId === activeLesson.chapterId)}
+        allSubjectLessons={currentLessons}
+        onSelectLesson={(lessonId, nextTab) => openLesson(lessonId, nextTab || 'all')}
         actorName={profile.name}
         totalDaysInSubject={currentLessons.length || 1}
         completedDaysCount={completedInSubject}
@@ -335,92 +345,188 @@ export function StudentPortal({
         <div className="space-y-6">
           <div className="grid lg:grid-cols-12 gap-6 items-stretch">
             {/* My Learning Progress Card */}
-            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center gap-2 text-xs text-slate-500 mb-2">
-                  <LayoutDashboard className="w-3.5 h-3.5 text-[#0284C7]" />
-                  My Learning
+            <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-2xl overflow-hidden flex flex-col justify-between">
+              <div className="h-1 w-full bg-[#00A8E8]" />
+              <div className="p-6 flex-1 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs text-slate-500 mb-2">
+                    <LayoutDashboard className="w-3.5 h-3.5 text-[#00A8E8]" />
+                    My Learning
+                  </div>
+                  <h1 className="font-display text-2xl font-bold text-[#0B1B4A]">
+                    {selectedClassName}
+                  </h1>
+                  <p className="text-sm text-slate-600 mt-0.5">{selectedSubjectName}</p>
                 </div>
-                <h1 className="font-display text-2xl font-bold text-[#0B1B4A]">
-                  {selectedClassName}
-                </h1>
-                <p className="text-sm text-slate-600 mt-0.5">{selectedSubjectName}</p>
-              </div>
 
-              <div className="mt-8">
-                <div className="flex items-baseline justify-between mb-2">
-                  <span className="text-xs text-slate-500">Overall Course Progress</span>
-                  <span className="font-display text-3xl font-bold text-[#0B1B4A] tabular-nums">{pct}%</span>
-                </div>
-                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#0284C7] rounded-full transition-all duration-300"
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-500 mt-3 tabular-nums">
-                  <span>{completedInSubject} / {currentLessons.length} days completed</span>
-                  <span>{progressList.filter((p) => p.bookmarked).length} bookmarked</span>
+                <div className="mt-8">
+                  <div className="flex items-baseline justify-between mb-2">
+                    <span className="text-xs text-slate-500">Overall Course Progress</span>
+                    <span className="font-display text-3xl font-bold text-[#0B1B4A] tabular-nums">{pct}%</span>
+                  </div>
+                  <div className="w-full h-2.5 bg-[#EEF4FB] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#7CB518] rounded-full transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-slate-500 mt-3 tabular-nums">
+                    <span>{completedInSubject} / {currentLessons.length} days completed</span>
+                    <span>{progressList.filter((p) => p.bookmarked).length} bookmarked</span>
+                  </div>
                 </div>
               </div>
             </div>
 
             {/* Today's Lesson Hero Card */}
-            <div className="lg:col-span-7 bg-[#0B1B4A] text-white rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
-              {todayLesson ? (
-                <>
-                  <div>
-                    <div className="text-xs text-sky-300 font-medium mb-2 tabular-nums">
-                      Today’s Lesson · Day {todayLesson.dayNumber} · {todayLesson.chapterName || 'Chapter'}
-                      {todayLesson.scheduledDate ? ` · ${todayLesson.scheduledDate}` : ''}
+            <div className="lg:col-span-7 bg-[#0B1B4A] text-white rounded-2xl overflow-hidden flex flex-col justify-between">
+              <div className="h-1.5 w-full flex shrink-0">
+                <div className="flex-1 bg-[#00A8E8]" />
+                <div className="flex-1 bg-[#F15A29]" />
+                <div className="flex-1 bg-[#7CB518]" />
+                <div className="flex-1 bg-[#FBB03B]" />
+              </div>
+              <div className="p-6 sm:p-8 flex-1 flex flex-col justify-between">
+                {todayLesson ? (
+                  <>
+                    <div>
+                      <div className="text-xs text-[#7DD3FC] font-medium mb-2 tabular-nums">
+                        Today’s Lesson · Day {todayLesson.dayNumber} ({getLessonWeekendLabel(todayLesson)}) · {todayLesson.chapterName || 'Chapter'}
+                        {todayLesson.scheduledDate ? ` · ${todayLesson.scheduledDate}` : ''}
+                      </div>
+                      <h2 className="font-display text-2xl sm:text-3xl font-bold leading-tight mb-3">
+                        {todayLesson.title}
+                      </h2>
+                      <p className="text-sm text-slate-200 leading-relaxed max-w-xl">
+                        {todayLesson.hook || todayLesson.learningObjective || 'Start today’s story-first lesson to learn with real-world examples.'}
+                      </p>
                     </div>
-                    <h2 className="font-display text-2xl sm:text-3xl font-bold leading-tight mb-3">
-                      {todayLesson.title}
-                    </h2>
-                    <p className="text-sm text-slate-200 leading-relaxed max-w-xl">
-                      {todayLesson.hook || todayLesson.learningObjective || 'Start today’s story-first lesson to learn with real-world examples.'}
+                    <div className="mt-8 flex flex-wrap items-center gap-3">
+                      <button
+                        onClick={() => openLesson(todayLesson.id, 'all')}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#00A8E8] text-[#06102E] text-sm font-semibold rounded-lg hover:bg-sky-300 transition-colors cursor-pointer"
+                      >
+                        <BookOpen className="w-4 h-4" />
+                        Start Lesson
+                      </button>
+                      <button
+                        onClick={() => openLesson(todayLesson.id, 'ppt')}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
+                      >
+                        <Presentation className="w-4 h-4" />
+                        View PPT
+                      </button>
+                      <button
+                        onClick={() => openLesson(todayLesson.id, 'assignment')}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
+                      >
+                        <ClipboardCheck className="w-4 h-4" />
+                        View Assignment
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="py-8">
+                    <GraduationCap className="w-8 h-8 text-sky-300 mb-3" />
+                    <h2 className="font-display text-2xl font-bold mb-2">No published lessons yet</h2>
+                    <p className="text-sm text-slate-300 max-w-md">
+                      {isStaff
+                        ? 'Open the Admin Panel to seed starter Classes 4–9 or upload a syllabus to generate daily lessons.'
+                        : 'Your teacher is preparing lessons for this class and subject. Check another class or check back soon.'}
                     </p>
                   </div>
-                  <div className="mt-8 flex flex-wrap items-center gap-3">
-                    <button
-                      onClick={() => openLesson(todayLesson.id, 'theory')}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#00A8E8] text-[#06102E] text-sm font-semibold rounded-lg hover:bg-sky-300 transition-colors cursor-pointer"
-                    >
-                      <BookOpen className="w-4 h-4" />
-                      Start Lesson
-                    </button>
-                    <button
-                      onClick={() => openLesson(todayLesson.id, 'ppt')}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
-                    >
-                      <Presentation className="w-4 h-4" />
-                      View PPT
-                    </button>
-                    <button
-                      onClick={() => openLesson(todayLesson.id, 'assignment')}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
-                    >
-                      <ClipboardCheck className="w-4 h-4" />
-                      View Assignment
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div className="py-8">
-                  <GraduationCap className="w-8 h-8 text-sky-300 mb-3" />
-                  <h2 className="font-display text-2xl font-bold mb-2">No published lessons yet</h2>
-                  <p className="text-sm text-slate-300 max-w-md">
-                    {isStaff
-                      ? 'Open the Admin Panel to seed starter Classes 4–9 or upload a syllabus to generate daily lessons.'
-                      : 'Your teacher is preparing lessons for this class and subject. Check another class or check back soon.'}
-                  </p>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
 
+          {/* Weekend Study Plan: Saturday Homework & Sunday Pre-Class Reading */}
+          {todayLesson && (() => {
+            const satLesson = findPairedSaturdayLesson(todayLesson, currentLessons);
+            const sunLesson = findPairedSundayLesson(todayLesson, currentLessons);
+            if (!satLesson && !sunLesson) return null;
+            const satHw = satLesson ? buildSaturdayHomework(satLesson) : [];
+            const sunPrep = sunLesson ? buildSundayPreRead(sunLesson) : null;
+            return (
+              <div className="grid lg:grid-cols-2 gap-6 items-stretch">
+                {satLesson && (
+                  <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden flex flex-col justify-between">
+                    <div className="h-1 w-full bg-[#F15A29]" />
+                    <div className="p-6 flex-1 flex flex-col justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#F15A29] mb-1">
+                          <CalendarCheck2 className="w-4 h-4" />
+                          Saturday Homework · Day {satLesson.dayNumber}
+                        </div>
+                        <h3 className="font-display text-lg font-bold text-[#0B1B4A] mb-2">
+                          Practice: {satLesson.title}
+                        </h3>
+                        <ul className="space-y-2 text-sm text-slate-700">
+                          {satHw.slice(0, 3).map((item, idx) => (
+                            <li key={item.id} className="flex items-start gap-2.5">
+                              <span className="font-mono text-xs font-bold text-[#F15A29] mt-0.5 tabular-nums">
+                                {idx + 1}.
+                              </span>
+                              <span>
+                                <strong className="text-[#0B1B4A]">{item.label}:</strong> {item.detail}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <button
+                        onClick={() => openLesson(satLesson.id, 'assignment')}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F15A29] hover:underline self-start cursor-pointer"
+                      >
+                        Open Saturday Lesson & Homework
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {sunPrep && (
+                  <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden flex flex-col justify-between">
+                    <div className="h-1 w-full bg-[#00A8E8]" />
+                    <div className="p-6 flex-1 flex flex-col justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#0284C7] mb-1">
+                          <BookOpen className="w-4 h-4" />
+                          Before Coming to Sunday’s Class · Day {sunPrep.lesson.dayNumber}
+                        </div>
+                        <h3 className="font-display text-lg font-bold text-[#0B1B4A] mb-2">
+                          Pre-Read: {sunPrep.topicLabel}
+                        </h3>
+                        <p className="text-sm text-slate-700 leading-relaxed mb-3">
+                          {sunPrep.teaser}
+                        </p>
+                        {sunPrep.keyTerms.length > 0 && (
+                          <div className="text-xs text-slate-600 mb-2">
+                            <strong className="text-[#0B1B4A]">Words to glance at:</strong>{' '}
+                            {sunPrep.keyTerms.join(', ')}
+                          </div>
+                        )}
+                        <div className="text-xs text-slate-600">
+                          <strong className="text-[#0B1B4A]">Think before class:</strong>{' '}
+                          {sunPrep.prepQuestions[0]}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => openLesson(sunPrep.lesson.id, 'all')}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:underline self-start cursor-pointer"
+                      >
+                        Go Through Sunday’s Topic Now
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Upcoming Lessons List */}
-          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-[#0B1B4A]">
                 Day-Wise Curriculum ({selectedClassName} · {selectedSubjectName})
@@ -526,7 +632,7 @@ export function StudentPortal({
                           </div>
                           <div className="flex items-center gap-2">
                             <button
-                              onClick={() => openLesson(l.id, 'theory')}
+                              onClick={() => openLesson(l.id, 'all')}
                               className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
                             >
                               Open Lesson
