@@ -15,7 +15,7 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { downloadLessonZip, downloadTheoryPdf } from '../lib/apiClient.ts';
+import { downloadLessonZip, downloadPptxDeck, downloadTheoryPdf } from '../lib/apiClient.ts';
 import {
   fetchAssignment,
   fetchPptContent,
@@ -49,6 +49,7 @@ export type StudentNavKey =
 
 interface StudentPortalProps {
   activeNav: StudentNavKey;
+  navResetTick?: number;
   onChangeNav: (key: StudentNavKey) => void;
   profile: UserProfile;
   classes: ClassLevel[];
@@ -64,6 +65,7 @@ interface StudentPortalProps {
 
 export function StudentPortal({
   activeNav,
+  navResetTick = 0,
   onChangeNav,
   profile,
   classes,
@@ -125,10 +127,24 @@ export function StudentPortal({
       // ignore storage errors
     }
   }, [storeKey, effectiveClassId, effectiveSubjectId, activeLessonId, activeLessonTab]);
+
+  // Whenever the user clicks any sidebar menu item (including re-clicking the active one), exit the open lesson view
+  useEffect(() => {
+    if (navResetTick > 0) {
+      setActiveLessonId(null);
+    }
+  }, [activeNav, navResetTick]);
+
   const [displayName, setDisplayName] = useState(profile.name);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDisplayName(profile.name);
+  }, [profile.name]);
 
   const publishedLessons = useMemo(
     () => lessons.filter((l) => l.status === 'published' || isStaff),
@@ -138,17 +154,17 @@ export function StudentPortal({
   const currentLessons = useMemo(
     () =>
       publishedLessons
-        .filter((l) => l.classId === selectedClassId && (!effectiveSubjectId || l.subjectId === effectiveSubjectId))
+        .filter((l) => l.classId === effectiveClassId && (!effectiveSubjectId || l.subjectId === effectiveSubjectId))
         .sort((a, b) => a.dayNumber - b.dayNumber),
-    [publishedLessons, selectedClassId, effectiveSubjectId]
+    [publishedLessons, effectiveClassId, effectiveSubjectId]
   );
 
   const currentChapters = useMemo(
     () =>
       chapters
-        .filter((ch) => ch.classId === selectedClassId && (!effectiveSubjectId || ch.subjectId === effectiveSubjectId))
+        .filter((ch) => ch.classId === effectiveClassId && (!effectiveSubjectId || ch.subjectId === effectiveSubjectId))
         .sort((a, b) => a.orderIndex - b.orderIndex),
-    [chapters, selectedClassId, effectiveSubjectId]
+    [chapters, effectiveClassId, effectiveSubjectId]
   );
 
   const progressMap = useMemo(() => {
@@ -198,17 +214,55 @@ export function StudentPortal({
   const handleProfileSave = async () => {
     setSavingProfile(true);
     setProfileSaved(false);
+    setProfileError(null);
+    const trimmed = displayName.trim() || profile.name;
     try {
-      await updateUserProfile(profile.uid, { name: displayName.trim() || profile.name, classId: selectedClassId });
-      onProfileUpdated({ name: displayName.trim() || profile.name, classId: selectedClassId });
+      await updateUserProfile(profile.uid, { name: trimmed, classId: effectiveClassId });
+      onProfileUpdated({ name: trimmed, classId: effectiveClassId });
       setProfileSaved(true);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Could not save your profile right now.');
     } finally {
       setSavingProfile(false);
     }
   };
 
+  const handleDownloadPdf = async (lesson: Lesson) => {
+    setDownloadError(null);
+    setDownloadingId(`pdf_${lesson.id}`);
+    try {
+      const cls = classes.find((c) => c.id === lesson.classId)?.className || 'Class 4';
+      const sub = subjects.find((s) => s.id === lesson.subjectId)?.subjectName || 'AI';
+      await downloadTheoryPdf(lesson, cls, sub);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Could not download Theory PDF.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDownloadPptx = async (lesson: Lesson) => {
+    setDownloadError(null);
+    setDownloadingId(`ppt_${lesson.id}`);
+    try {
+      const cls = classes.find((c) => c.id === lesson.classId)?.className || 'Class 4';
+      const sub = subjects.find((s) => s.id === lesson.subjectId)?.subjectName || 'AI';
+      const ppt = await fetchPptContent(lesson.id);
+      if (!ppt || !ppt.slides?.length) {
+        setDownloadError(`PPT slides are not prepared for Day ${lesson.dayNumber} yet.`);
+        return;
+      }
+      await downloadPptxDeck(lesson, ppt, cls, sub);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Could not download PPTX deck.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const handleDownloadBundle = async (lesson: Lesson) => {
-    setDownloadingId(lesson.id);
+    setDownloadError(null);
+    setDownloadingId(`zip_${lesson.id}`);
     try {
       const cls = classes.find((c) => c.id === lesson.classId)?.className || 'Class 4';
       const sub = subjects.find((s) => s.id === lesson.subjectId)?.subjectName || 'AI';
@@ -218,6 +272,8 @@ export function StudentPortal({
         fetchVideoContent(lesson.id).catch(() => null),
       ]);
       await downloadLessonZip({ lesson, className: cls, subjectName: sub, ppt, assignment, video });
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Could not download complete lesson ZIP.');
     } finally {
       setDownloadingId(null);
     }
@@ -289,7 +345,7 @@ export function StudentPortal({
     );
   }
 
-  const selectedClassName = classes.find((c) => c.id === selectedClassId)?.className || 'Class 4';
+  const selectedClassName = classes.find((c) => c.id === effectiveClassId)?.className || 'Class 4';
   const selectedSubjectName = classSubjects.find((s) => s.id === effectiveSubjectId)?.subjectName || 'No subject yet';
 
   return (
@@ -300,19 +356,23 @@ export function StudentPortal({
           <div className="flex flex-wrap items-center gap-3">
             <label className="text-xs font-medium text-slate-500">Select Class</label>
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {classes.map((cls) => (
-                <button
-                  key={cls.id}
-                  onClick={() => void handleSaveClass(cls.id)}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    selectedClassId === cls.id
-                      ? 'bg-white text-[#0B1B4A] shadow-sm'
-                      : 'text-slate-600 hover:text-[#0B1B4A]'
-                  }`}
-                >
-                  {cls.className}
-                </button>
-              ))}
+              {classes.length === 0 ? (
+                <span className="px-3 py-1 text-xs text-slate-500">No classes available yet</span>
+              ) : (
+                classes.map((cls) => (
+                  <button
+                    key={cls.id}
+                    onClick={() => void handleSaveClass(cls.id)}
+                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      effectiveClassId === cls.id
+                        ? 'bg-white text-[#0B1B4A] shadow-sm'
+                        : 'text-slate-600 hover:text-[#0B1B4A]'
+                    }`}
+                  >
+                    {cls.className}
+                  </button>
+                ))
+              )}
             </div>
           </div>
 
@@ -604,54 +664,99 @@ export function StudentPortal({
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
               No chapters published for this subject yet.
             </div>
-          ) : (
-            (currentChapters.length > 0 ? currentChapters : [{ id: 'all', chapterNumber: 1, chapterName: 'Lessons' } as Chapter]).map((ch) => {
-              const chLessons = currentChapters.length > 0
-                ? currentLessons.filter((l) => l.chapterId === ch.id)
-                : currentLessons;
-              if (chLessons.length === 0 && currentChapters.length > 0) return null;
-              return (
-                <div key={ch.id} className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                  <div className="px-6 py-4 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-xs text-slate-500">Chapter {ch.chapterNumber}</div>
-                      <h2 className="font-display text-lg font-bold text-[#0B1B4A]">{ch.chapterName}</h2>
-                    </div>
-                    <Layers className="w-4 h-4 text-slate-400" />
-                  </div>
-                  <div className="divide-y divide-slate-100">
-                    {chLessons.map((l) => {
-                      const p = progressMap.get(l.id);
-                      return (
-                        <div key={l.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-                          <div>
-                            <div className="text-xs font-mono text-[#0284C7] tabular-nums">
-                              Day {l.dayNumber} · {p?.status === 'completed' ? 'Completed ✓' : p?.theoryCompleted ? 'Theory done' : 'Upcoming'}
-                            </div>
-                            <div className="font-medium text-[#0B1B4A] mt-0.5">{l.title}</div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              onClick={() => openLesson(l.id, 'all')}
-                              className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
-                            >
-                              Open Lesson
-                            </button>
-                            <button
-                              onClick={() => openLesson(l.id, 'ppt')}
-                              className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
-                            >
-                              PPT
-                            </button>
-                          </div>
+          ) : (() => {
+            const matchedChapterIds = new Set(currentChapters.map((c) => c.id));
+            const unmappedLessons = currentLessons.filter((l) => !matchedChapterIds.has(l.chapterId));
+            const chapterBlocks = currentChapters.length > 0 ? currentChapters : [];
+            return (
+              <>
+                {chapterBlocks.map((ch) => {
+                  const chLessons = currentLessons.filter((l) => l.chapterId === ch.id);
+                  if (chLessons.length === 0) return null;
+                  return (
+                    <div key={ch.id} className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                      <div className="px-6 py-4 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-xs text-slate-500">Chapter {ch.chapterNumber}</div>
+                          <h2 className="font-display text-lg font-bold text-[#0B1B4A]">{ch.chapterName}</h2>
                         </div>
-                      );
-                    })}
+                        <Layers className="w-4 h-4 text-slate-400" />
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {chLessons.map((l) => {
+                          const p = progressMap.get(l.id);
+                          return (
+                            <div key={l.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+                              <div>
+                                <div className="text-xs font-mono text-[#0284C7] tabular-nums">
+                                  Day {l.dayNumber} · {p?.status === 'completed' ? 'Completed ✓' : p?.theoryCompleted ? 'Theory done' : 'Upcoming'}
+                                </div>
+                                <div className="font-medium text-[#0B1B4A] mt-0.5">{l.title}</div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={() => openLesson(l.id, 'all')}
+                                  className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                                >
+                                  Open Lesson
+                                </button>
+                                <button
+                                  onClick={() => openLesson(l.id, 'ppt')}
+                                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                                >
+                                  PPT
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+                {unmappedLessons.length > 0 && (
+                  <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                    <div className="px-6 py-4 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-xs text-slate-500">Additional</div>
+                        <h2 className="font-display text-lg font-bold text-[#0B1B4A]">Lessons</h2>
+                      </div>
+                      <Layers className="w-4 h-4 text-slate-400" />
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {unmappedLessons.map((l) => {
+                        const p = progressMap.get(l.id);
+                        return (
+                          <div key={l.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+                            <div>
+                              <div className="text-xs font-mono text-[#0284C7] tabular-nums">
+                                Day {l.dayNumber} · {p?.status === 'completed' ? 'Completed ✓' : p?.theoryCompleted ? 'Theory done' : 'Upcoming'}
+                              </div>
+                              <div className="font-medium text-[#0B1B4A] mt-0.5">{l.title}</div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => openLesson(l.id, 'all')}
+                                className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                              >
+                                Open Lesson
+                              </button>
+                              <button
+                                onClick={() => openLesson(l.id, 'ppt')}
+                                className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                              >
+                                PPT
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              );
-            })
-          )}
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -722,37 +827,47 @@ export function StudentPortal({
             <div className="px-6 py-4 border-b border-slate-100">
               <h2 className="font-display text-lg font-bold text-[#0B1B4A]">Lesson Progress History</h2>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-[#F8FAFC] text-xs text-slate-500 border-b border-slate-200">
-                  <tr>
-                    <th className="px-6 py-3 font-medium">Day</th>
-                    <th className="px-6 py-3 font-medium">Lesson</th>
-                    <th className="px-6 py-3 font-medium">Theory</th>
-                    <th className="px-6 py-3 font-medium">PPT</th>
-                    <th className="px-6 py-3 font-medium">Assignment</th>
-                    <th className="px-6 py-3 font-medium">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {currentLessons.map((l) => {
-                    const p = progressMap.get(l.id);
-                    return (
-                      <tr key={l.id} className="hover:bg-slate-50">
-                        <td className="px-6 py-3 font-mono text-xs tabular-nums">Day {l.dayNumber}</td>
-                        <td className="px-6 py-3 font-medium text-[#0B1B4A]">{l.title}</td>
-                        <td className="px-6 py-3 text-xs">{p?.theoryCompleted ? 'Done ✓' : 'Pending'}</td>
-                        <td className="px-6 py-3 text-xs">{p?.pptViewed ? 'Viewed ✓' : 'Pending'}</td>
-                        <td className="px-6 py-3 text-xs">{p?.assignmentSubmitted ? 'Submitted ✓' : 'Pending'}</td>
-                        <td className="px-6 py-3 text-xs font-medium text-slate-700 capitalize">
-                          {(p?.status || 'not_started').replace('_', ' ')}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            {currentLessons.length === 0 ? (
+              <div className="p-10 text-center text-sm text-slate-500">
+                No lessons available for {selectedClassName} · {selectedSubjectName} yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-[#F8FAFC] text-xs text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="px-6 py-3 font-medium">Day</th>
+                      <th className="px-6 py-3 font-medium">Lesson</th>
+                      <th className="px-6 py-3 font-medium">Theory</th>
+                      <th className="px-6 py-3 font-medium">PPT</th>
+                      <th className="px-6 py-3 font-medium">Assignment</th>
+                      <th className="px-6 py-3 font-medium">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {currentLessons.map((l) => {
+                      const p = progressMap.get(l.id);
+                      return (
+                        <tr
+                          key={l.id}
+                          onClick={() => openLesson(l.id, 'all')}
+                          className="hover:bg-slate-50 cursor-pointer"
+                        >
+                          <td className="px-6 py-3 font-mono text-xs tabular-nums">Day {l.dayNumber}</td>
+                          <td className="px-6 py-3 font-medium text-[#0B1B4A]">{l.title}</td>
+                          <td className="px-6 py-3 text-xs">{p?.theoryCompleted ? 'Done ✓' : 'Pending'}</td>
+                          <td className="px-6 py-3 text-xs">{p?.pptViewed ? 'Viewed ✓' : 'Pending'}</td>
+                          <td className="px-6 py-3 text-xs">{p?.assignmentSubmitted ? 'Submitted ✓' : 'Pending'}</td>
+                          <td className="px-6 py-3 text-xs font-medium text-slate-700 capitalize">
+                            {(p?.status || 'not_started').replace('_', ' ')}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -765,6 +880,11 @@ export function StudentPortal({
             <p className="text-xs text-slate-500 mt-0.5">
               Download Theory PDFs, Classroom PPTX Decks, or Complete Lesson ZIP packs.
             </p>
+            {downloadError && (
+              <div className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">
+                {downloadError}
+              </div>
+            )}
           </div>
           {currentLessons.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500">No downloadable lessons yet.</div>
@@ -776,20 +896,29 @@ export function StudentPortal({
                     <div className="font-mono text-xs text-[#0284C7] tabular-nums">Day {l.dayNumber}</div>
                     <div className="font-medium text-[#0B1B4A]">{l.title}</div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      onClick={() => void downloadTheoryPdf(l, selectedClassName, selectedSubjectName)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                      onClick={() => void handleDownloadPdf(l)}
+                      disabled={downloadingId === `pdf_${l.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      {downloadingId === `pdf_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                       Theory PDF
                     </button>
                     <button
+                      onClick={() => void handleDownloadPptx(l)}
+                      disabled={downloadingId === `ppt_${l.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#0284C7]/40 text-[#0284C7] rounded-lg hover:bg-sky-50 cursor-pointer disabled:opacity-60"
+                    >
+                      {downloadingId === `ppt_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Presentation className="w-3.5 h-3.5" />}
+                      PPTX Deck
+                    </button>
+                    <button
                       onClick={() => void handleDownloadBundle(l)}
-                      disabled={downloadingId === l.id}
+                      disabled={downloadingId === `zip_${l.id}`}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
                     >
-                      {downloadingId === l.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}
+                      {downloadingId === `zip_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}
                       Complete ZIP
                     </button>
                   </div>
@@ -823,15 +952,24 @@ export function StudentPortal({
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Default Class</label>
               <select
-                value={selectedClassId}
+                value={effectiveClassId}
                 onChange={(e) => setSelectedClassId(e.target.value)}
                 className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0284C7]/30"
               >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>{c.className}</option>
-                ))}
+                {classes.length === 0 ? (
+                  <option value={effectiveClassId}>Class 4</option>
+                ) : (
+                  classes.map((c) => (
+                    <option key={c.id} value={c.id}>{c.className}</option>
+                  ))
+                )}
               </select>
             </div>
+            {profileError && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">
+                {profileError}
+              </div>
+            )}
             {profileSaved && (
               <div className="text-xs text-emerald-700 font-medium">Profile saved across all devices!</div>
             )}

@@ -69,6 +69,7 @@ function WorkspaceApp() {
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
   const [mode, setMode] = useState<'student' | 'admin'>('student');
   const [studentNav, setStudentNav] = useState<StudentNavKey>('dashboard');
+  const [studentNavTick, setStudentNavTick] = useState(0);
   const [adminNav, setAdminNav] = useState<AdminNavKey>('overview');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -291,7 +292,12 @@ function WorkspaceApp() {
               {isAdmin ? 'Admin' : 'Teacher'}
             </button>
             <button
-              onClick={() => setMode('student')}
+              onClick={() => {
+                setMode('student');
+                setSearchQuery('');
+                setStudentNavTick((t) => t + 1);
+                setDrawerOpen(false);
+              }}
               className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                 mode === 'student' ? 'bg-[#0B1B4A] text-white shadow-xs' : 'text-[#0B1B4A]/70 hover:text-[#0B1B4A]'
               }`}
@@ -309,6 +315,7 @@ function WorkspaceApp() {
                 key={item.key}
                 onClick={() => {
                   setStudentNav(item.key);
+                  setStudentNavTick((t) => t + 1);
                   setSearchQuery('');
                   setDrawerOpen(false);
                 }}
@@ -492,7 +499,11 @@ function WorkspaceApp() {
           ) : (
             <StudentPortal
               activeNav={studentNav}
-              onChangeNav={setStudentNav}
+              navResetTick={studentNavTick}
+              onChangeNav={(key) => {
+                setStudentNav(key);
+                setStudentNavTick((t) => t + 1);
+              }}
               profile={profile}
               classes={classes}
               subjects={subjects}
