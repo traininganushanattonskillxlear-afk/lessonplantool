@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
@@ -917,6 +918,177 @@ export function buildWeeklyWorksheetPdfBuffer(
   return Buffer.from(doc.output('arraybuffer'));
 }
 
+function cleanPptText(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  let raw = '';
+  if (typeof val === 'string') {
+    raw = val;
+  } else if (Array.isArray(val)) {
+    raw = val.map((item) => cleanPptText(item)).filter(Boolean).join('; ');
+  } else if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    if (obj.title && obj.description) {
+      raw = `${String(obj.title)}: ${String(obj.description)}`;
+    } else if (obj.text) {
+      raw = String(obj.text);
+    } else if (obj.term && obj.definition) {
+      raw = `${String(obj.term)}: ${String(obj.definition)}`;
+    } else {
+      raw = Object.values(obj).filter((v) => typeof v === 'string').join(' — ');
+    }
+  } else {
+    raw = String(val);
+  }
+  return raw
+    .replace(/\r\n?/g, '\n')
+    // Strip XML 1.0 invalid control characters that break email/Office PPTX parsers
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function estimateWrappedLines(text: string, fontSizePt: number, boxWidthIn: number, isBold = false): number {
+  const charWidthIn = ((isBold ? 0.59 : 0.54) * fontSizePt) / 72;
+  const charsPerLine = Math.max(8, Math.floor(boxWidthIn / Math.max(0.03, charWidthIn)));
+  let total = 0;
+  for (const para of text.split('\n')) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      total += 0.6;
+      continue;
+    }
+    const words = trimmed.split(/\s+/);
+    let lineLen = 0;
+    let lines = 1;
+    for (const word of words) {
+      if (lineLen === 0) {
+        if (word.length > charsPerLine) {
+          lines += Math.floor((word.length - 1) / charsPerLine);
+          lineLen = ((word.length - 1) % charsPerLine) + 1;
+        } else {
+          lineLen = word.length;
+        }
+      } else if (lineLen + 1 + word.length <= charsPerLine) {
+        lineLen += 1 + word.length;
+      } else {
+        lines += 1;
+        if (word.length > charsPerLine) {
+          lines += Math.floor((word.length - 1) / charsPerLine);
+          lineLen = ((word.length - 1) % charsPerLine) + 1;
+        } else {
+          lineLen = word.length;
+        }
+      }
+    }
+    total += lines;
+  }
+  return Math.max(1, total);
+}
+
+function fitFontSizeForBox(
+  paragraphs: string[],
+  boxWidthIn: number,
+  boxHeightIn: number,
+  opts: {
+    maxPt: number;
+    minPt: number;
+    lineHeight?: number;
+    paraSpaceAfterPt?: number;
+    isBold?: boolean;
+    hasBullets?: boolean;
+  }
+): number {
+  const clean = paragraphs.map((p) => cleanPptText(p)).filter(Boolean);
+  if (!clean.length) return opts.maxPt;
+  const lineHeight = opts.lineHeight ?? 1.28;
+  const spaceAfterIn = (opts.paraSpaceAfterPt ?? 4) / 72;
+  const effectiveW = Math.max(0.5, boxWidthIn - (opts.hasBullets ? 0.34 : 0.08));
+  const safeH = Math.max(0.2, boxHeightIn * 0.94);
+
+  for (let pt = opts.maxPt; pt >= opts.minPt; pt = Math.round((pt - 0.5) * 10) / 10) {
+    let totalH = 0;
+    for (let i = 0; i < clean.length; i++) {
+      const lines = estimateWrappedLines(clean[i], pt, effectiveW, Boolean(opts.isBold));
+      totalH += (lines * pt * lineHeight) / 72;
+      if (i < clean.length - 1) totalH += spaceAfterIn;
+    }
+    if (totalH <= safeH) return pt;
+  }
+  return opts.minPt;
+}
+
+function normalizePptImageDataUri(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  // Gmail, Outlook, and desktop PowerPoint reliably render PNG, JPEG, and GIF inside PPTX (not WebP)
+  const match = trimmed.match(/^data:image\/(png|jpeg|jpg|gif);base64,(.+)$/is);
+  if (!match) return null;
+  const mime = match[1].toLowerCase() === 'jpg' ? 'jpeg' : match[1].toLowerCase();
+  const payload = match[2].replace(/\s+/g, '');
+  if (!payload) return null;
+  return `data:image/${mime};base64,${payload}`;
+}
+
+async function deduplicatePptxMedia(buffer: Buffer): Promise<Buffer> {
+  try {
+    const zip = await JSZip.loadAsync(buffer);
+    const mediaPaths = Object.keys(zip.files)
+      .filter((name) => name.startsWith('ppt/media/') && !zip.files[name].dir)
+      .sort();
+
+    if (mediaPaths.length <= 1) return buffer;
+
+    const hashToCanonicalFile = new Map<string, string>();
+    const renameMap = new Map<string, string>();
+
+    for (const fullPath of mediaPaths) {
+      const fileEntry = zip.file(fullPath);
+      if (!fileEntry) continue;
+      const data = await fileEntry.async('nodebuffer');
+      const hash = crypto.createHash('sha256').update(data).digest('hex');
+      const fileName = fullPath.slice('ppt/media/'.length);
+      const existing = hashToCanonicalFile.get(hash);
+      if (existing) {
+        renameMap.set(fileName, existing);
+        zip.remove(fullPath);
+      } else {
+        hashToCanonicalFile.set(hash, fileName);
+      }
+    }
+
+    if (renameMap.size === 0) return buffer;
+
+    const relPaths = Object.keys(zip.files).filter(
+      (name) => name.startsWith('ppt/') && name.endsWith('.rels') && !zip.files[name].dir
+    );
+    for (const relPath of relPaths) {
+      const relFile = zip.file(relPath);
+      if (!relFile) continue;
+      const xml = await relFile.async('string');
+      let updated = xml;
+      for (const [dupName, canonicalName] of renameMap.entries()) {
+        const escaped = dupName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        updated = updated.replace(
+          new RegExp(`(Target="(?:\\.\\.\\/|\\/ppt\\/)?media\\/)${escaped}(")`, 'g'),
+          `$1${canonicalName}$2`
+        );
+      }
+      if (updated !== xml) {
+        zip.file(relPath, updated);
+      }
+    }
+
+    return await zip.generateAsync({
+      type: 'nodebuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    });
+  } catch {
+    return buffer;
+  }
+}
+
 export async function buildPptxBuffer(
   lesson: ExportLesson,
   ppt: ExportPpt,
@@ -924,12 +1096,18 @@ export async function buildPptxBuffer(
   subjectName: string
 ): Promise<Buffer> {
   const pres = new PptxGenJS();
+  const FONT = 'Arial';
   pres.layout = 'LAYOUT_16x9';
   pres.author = 'NATTON SkillX Junior';
-  pres.title = `${lesson.chapterName ? `${lesson.chapterName} — ` : ''}${lesson.title}`;
+  pres.title = cleanPptText(`${lesson.chapterName ? `${lesson.chapterName} — ` : ''}${lesson.title}`);
+  pres.theme = { headFontFace: FONT, bodyFontFace: FONT };
 
-  const logoDataUri = getCompanyLogoDataUri();
+  const logoDataUri = normalizePptImageDataUri(getCompanyLogoDataUri());
   const accentPalette = ['0284C7', 'F15A29', '65A30D', 'D97706'];
+  const totalSlides = ppt.slides.length;
+  const safeClass = cleanPptText(className || 'Class 4');
+  const safeSubject = cleanPptText(subjectName || 'Artificial Intelligence');
+  const safeChapter = cleanPptText(lesson.chapterName || '');
 
   const layoutMeta: Record<string, { label: string; color: string; bg: string; boxBg: string; boxLine: string }> = {
     definition: { label: 'DETAILED DEFINITION', color: '0284C7', bg: 'F0F9FF', boxBg: 'E0F2FE', boxLine: '7DD3FC' },
@@ -941,28 +1119,43 @@ export async function buildPptxBuffer(
     activity: { label: 'HANDS-ON ACTIVITY', color: 'EA580C', bg: 'FFF7ED', boxBg: 'FFEDD5', boxLine: 'FDBA74' },
   };
 
-  for (const slideData of ppt.slides) {
+  for (let slideIdx = 0; slideIdx < ppt.slides.length; slideIdx++) {
+    const slideData = ppt.slides[slideIdx];
     const slide = pres.addSlide();
+    const rawNum = Number(slideData.slideNumber);
+    const slideNum = Number.isFinite(rawNum) && rawNum > 0 ? Math.round(rawNum) : slideIdx + 1;
     const layoutKey = String(slideData.layoutType || '').toLowerCase();
-    const isCover = slideData.slideNumber === 1 || layoutKey === 'cover';
-    const isQuestion = layoutKey === 'question' || /ask the class|check question|challenge question/i.test(slideData.title);
-    const isAnswerKey = layoutKey === 'answer_key' || /answer key/i.test(slideData.title);
+    const cleanTitle = cleanPptText(slideData.title || `Day ${lesson.dayNumber}: ${lesson.title}`);
+    const cleanBullets = (Array.isArray(slideData.bullets) ? slideData.bullets : [])
+      .map((b) => cleanPptText(b))
+      .filter(Boolean);
+    const cleanVisualCue = cleanPptText(slideData.visualCue || '');
+    const cleanTakeaway = cleanPptText(slideData.takeaway || '');
+    const cleanNotes = cleanPptText(slideData.speakerNotes || '');
+
+    const isCover = slideNum === 1 || slideIdx === 0 || layoutKey === 'cover';
+    const isQuestion =
+      layoutKey === 'question' || /ask the class|check question|challenge question/i.test(cleanTitle);
+    const isAnswerKey = layoutKey === 'answer_key' || /answer key/i.test(cleanTitle);
     const meta =
       layoutMeta[isAnswerKey ? 'answer_key' : isQuestion ? 'question' : layoutKey] || null;
-    const accent = meta?.color || accentPalette[(slideData.slideNumber - 1) % accentPalette.length];
+    const accent = meta?.color || accentPalette[(slideNum - 1) % accentPalette.length];
 
-    const slideVisualKey = resolveExportSlideVisualKey(slideData);
-    const customDataUri =
-      slideData.imageUrl && /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(slideData.imageUrl)
-        ? slideData.imageUrl
-        : null;
-    const slideImageUri = customDataUri || getSlideImageDataUri(slideVisualKey);
+    const slideVisualKey = resolveExportSlideVisualKey({
+      ...slideData,
+      slideNumber: slideNum,
+      title: cleanTitle,
+      bullets: cleanBullets,
+      visualCue: cleanVisualCue,
+    });
+    const customDataUri = normalizePptImageDataUri(slideData.imageUrl);
+    const slideImageUri = customDataUri || normalizePptImageDataUri(getSlideImageDataUri(slideVisualKey));
 
     if (isCover) {
       slide.background = { color: '0B1B4A' };
       slide.addShape(pres.ShapeType.rect, { x: 0, y: 5.26, w: 10, h: 0.365, fill: { color: '00A8E8' } });
 
-      // Crisp larger white rounded badge containing the company logo on cover slide
+      // Crisp rounded badge containing the company logo on cover slide
       if (logoDataUri) {
         slide.addShape(pres.ShapeType.roundRect, {
           x: 7.05, y: 0.24, w: 2.35, h: 1.08,
@@ -972,55 +1165,183 @@ export async function buildPptxBuffer(
         });
         slide.addImage({
           data: logoDataUri,
-          x: 7.2, y: 0.31, w: 2.05, h: 0.94,
+          x: 7.18, y: 0.31, w: 2.09, h: 0.94,
+          sizing: { type: 'contain', w: 2.09, h: 0.94 },
         });
       }
 
-      const coverTextW = slideImageUri ? 5.2 : 8.6;
-      slide.addText(`NATTON SKILLX JUNIOR  ·  ${className.toUpperCase()}  ·  ${subjectName.toUpperCase()}`, {
-        x: 0.65, y: 0.72, w: coverTextW, h: 0.35, fontSize: 10.5, color: '7DD3FC', bold: true,
+      const coverTextW = slideImageUri ? 5.22 : 8.6;
+      const coverHeader = `NATTON SKILLX JUNIOR  ·  ${safeClass.toUpperCase()}  ·  ${safeSubject.toUpperCase()}`;
+      const coverHeaderW = logoDataUri ? 6.25 : 8.6;
+      slide.addText(coverHeader, {
+        x: 0.65,
+        y: 0.56,
+        w: coverHeaderW,
+        h: 0.44,
+        fontFace: FONT,
+        fontSize: fitFontSizeForBox([coverHeader], coverHeaderW, 0.44, {
+          maxPt: 10.5,
+          minPt: 7.5,
+          isBold: true,
+        }),
+        color: '7DD3FC',
+        bold: true,
+        wrap: true,
+        fit: 'shrink',
+        valign: 'middle',
+        margin: [0, 0, 0, 0],
       });
-      slide.addText(slideData.title || `Day ${lesson.dayNumber}: ${lesson.title}`, {
-        x: 0.65, y: 1.25, w: coverTextW, h: 1.35, fontSize: slideImageUri ? 27 : 32, color: 'FFFFFF', bold: true,
+
+      const coverTitleFont = fitFontSizeForBox([cleanTitle], coverTextW, 1.38, {
+        maxPt: slideImageUri ? 26 : 31,
+        minPt: 15,
+        lineHeight: 1.18,
+        isBold: true,
       });
-      if (lesson.chapterName) {
-        slide.addText(lesson.chapterName, {
-          x: 0.65, y: 2.68, w: coverTextW, h: 0.4, fontSize: 14, color: 'CBD5E1',
+      slide.addText(cleanTitle, {
+        x: 0.65,
+        y: 1.14,
+        w: coverTextW,
+        h: 1.38,
+        fontFace: FONT,
+        fontSize: coverTitleFont,
+        color: 'FFFFFF',
+        bold: true,
+        wrap: true,
+        fit: 'shrink',
+        valign: 'middle',
+        margin: [0, 0, 0, 0],
+      });
+
+      let agendaTopY = 2.66;
+      if (safeChapter) {
+        const chapFont = fitFontSizeForBox([safeChapter], coverTextW, 0.46, {
+          maxPt: 13.5,
+          minPt: 9,
+          lineHeight: 1.2,
+        });
+        slide.addText(safeChapter, {
+          x: 0.65,
+          y: 2.58,
+          w: coverTextW,
+          h: 0.46,
+          fontFace: FONT,
+          fontSize: chapFont,
+          color: 'CBD5E1',
+          wrap: true,
+          fit: 'shrink',
+          valign: 'top',
+          margin: [0, 0, 0, 0],
+        });
+        agendaTopY = 3.12;
+      }
+
+      if (cleanBullets.length) {
+        const agendaH = Math.max(0.9, 4.56 - agendaTopY);
+        const agendaSpace = cleanBullets.length > 5 ? 2.5 : 4;
+        const agendaFont = fitFontSizeForBox(cleanBullets, coverTextW, agendaH, {
+          maxPt: 12,
+          minPt: 8.5,
+          lineHeight: 1.25,
+          paraSpaceAfterPt: agendaSpace,
+          hasBullets: true,
+        });
+        const agendaItems = cleanBullets.map((b, idx) => ({
+          text: b,
+          options: {
+            bullet: true,
+            breakLine: idx < cleanBullets.length - 1,
+            fontFace: FONT,
+            fontSize: agendaFont,
+            color: 'E2E8F0',
+            paraSpaceAfter: agendaSpace,
+          },
+        }));
+        slide.addText(agendaItems, {
+          x: 0.65,
+          y: agendaTopY,
+          w: coverTextW,
+          h: agendaH,
+          valign: 'top',
+          wrap: true,
+          fit: 'shrink',
+          margin: [2, 2, 2, 2],
         });
       }
-      if (slideData.bullets?.length) {
-        const agendaItems = slideData.bullets.slice(0, 4).map((b) => ({
-          text: b,
-          options: { bullet: true, fontSize: 12, color: 'E2E8F0', paraSpaceAfter: 4 },
-        }));
-        slide.addText(agendaItems, { x: 0.65, y: 3.18, w: coverTextW, h: 1.35, valign: 'top' });
-      }
+
       if (slideImageUri) {
         slide.addShape(pres.ShapeType.roundRect, {
-          x: 6.08, y: 1.48, w: 3.32, h: 2.58,
+          x: 6.08, y: 1.48, w: 3.32, h: 2.52,
           fill: { color: 'FFFFFF' },
           line: { color: '38BDF8', width: 1.5 },
           rectRadius: 0.14,
         });
         slide.addImage({
           data: slideImageUri,
-          x: 6.17, y: 1.57, w: 3.14, h: 2.4,
-          sizing: { type: 'cover', w: 3.14, h: 2.4 },
+          x: 6.18, y: 1.56, w: 3.12, h: 2.36,
+          sizing: { type: 'contain', w: 3.12, h: 2.36 },
+        });
+        if (cleanVisualCue) {
+          slide.addText(cleanVisualCue, {
+            x: 6.08,
+            y: 4.06,
+            w: 3.32,
+            h: 0.50,
+            fontFace: FONT,
+            fontSize: fitFontSizeForBox([cleanVisualCue], 3.32, 0.50, {
+              maxPt: 8.5,
+              minPt: 6.5,
+              lineHeight: 1.18,
+            }),
+            color: 'BAE6FD',
+            italic: true,
+            align: 'center',
+            valign: 'top',
+            wrap: true,
+            fit: 'shrink',
+            margin: [1, 2, 1, 2],
+          });
+        }
+      }
+
+      if (cleanTakeaway) {
+        slide.addText(cleanTakeaway, {
+          x: 0.65,
+          y: 4.66,
+          w: 8.7,
+          h: 0.48,
+          fontFace: FONT,
+          fontSize: fitFontSizeForBox([cleanTakeaway], 8.7, 0.48, {
+            maxPt: 11.5,
+            minPt: 8,
+            lineHeight: 1.2,
+          }),
+          color: 'FBB03B',
+          italic: true,
+          wrap: true,
+          fit: 'shrink',
+          valign: 'middle',
+          margin: [0, 0, 0, 0],
         });
       }
-      if (slideData.takeaway) {
-        slide.addText(slideData.takeaway, {
-          x: 0.65, y: 4.72, w: 8.7, h: 0.42, fontSize: 11.5, color: 'FBB03B', italic: true,
-        });
-      }
-      slide.addText(`NATTON SkillX Junior  ·  Slide ${slideData.slideNumber} of ${ppt.slides.length}`, {
-        x: 0.65, y: 5.31, w: 8.7, h: 0.25, fontSize: 9, color: 'FFFFFF', bold: true,
+
+      slide.addText(`NATTON SkillX Junior  ·  Slide ${slideNum} of ${totalSlides}`, {
+        x: 0.65,
+        y: 5.31,
+        w: 8.7,
+        h: 0.25,
+        fontFace: FONT,
+        fontSize: 9,
+        color: 'FFFFFF',
+        bold: true,
+        fit: 'shrink',
+        margin: [0, 0, 0, 0],
       });
     } else {
       slide.background = { color: meta?.bg || 'F8FAFC' };
       slide.addShape(pres.ShapeType.rect, { x: 0, y: 0, w: 10, h: 0.12, fill: { color: accent } });
 
-      // Larger company logo in crisp white frame top-right on EVERY slide
+      // Company logo in crisp white frame top-right on EVERY slide
       if (logoDataUri) {
         slide.addShape(pres.ShapeType.roundRect, {
           x: 7.56, y: 0.18, w: 1.88, h: 0.92,
@@ -1030,47 +1351,104 @@ export async function buildPptxBuffer(
         });
         slide.addImage({
           data: logoDataUri,
-          x: 7.68, y: 0.24, w: 1.64, h: 0.8,
+          x: 7.66, y: 0.24, w: 1.68, h: 0.80,
+          sizing: { type: 'contain', w: 1.68, h: 0.80 },
         });
       }
 
-      slide.addText(
-        `${meta ? `${meta.label}  ·  ` : ''}SLIDE ${slideData.slideNumber} OF ${ppt.slides.length}  ·  ${className.toUpperCase()}`,
-        {
-          x: 0.6, y: 0.26, w: 6.75, h: 0.28, fontSize: 9.5, color: meta ? meta.color : '64748B', bold: true,
-        }
-      );
-      slide.addText(slideData.title, {
-        x: 0.6, y: 0.56, w: 6.8, h: 0.68, fontSize: 21.5, color: '0B1B4A', bold: true,
+      const headerW = logoDataUri ? 6.8 : 8.8;
+      const kickerText = `${meta ? `${meta.label}  ·  ` : ''}SLIDE ${slideNum} OF ${totalSlides}  ·  ${safeClass.toUpperCase()}`;
+      slide.addText(kickerText, {
+        x: 0.6,
+        y: 0.20,
+        w: headerW,
+        h: 0.26,
+        fontFace: FONT,
+        fontSize: fitFontSizeForBox([kickerText], headerW, 0.26, {
+          maxPt: 9.2,
+          minPt: 7,
+          isBold: true,
+        }),
+        color: meta ? meta.color : '64748B',
+        bold: true,
+        wrap: true,
+        fit: 'shrink',
+        valign: 'middle',
+        margin: [0, 0, 0, 0],
       });
 
-      const hasRightPanel = Boolean(slideImageUri || slideData.visualCue);
-      const bulletW = hasRightPanel ? 5.65 : 8.8;
-      const bulletFont = isAnswerKey || isQuestion ? 13 : (slideData.bullets?.length || 0) > 4 ? 12.5 : 14;
-      const bulletItems = (slideData.bullets || []).map((b) => ({
+      slide.addText(cleanTitle, {
+        x: 0.6,
+        y: 0.48,
+        w: headerW,
+        h: 0.76,
+        fontFace: FONT,
+        fontSize: fitFontSizeForBox([cleanTitle], headerW, 0.76, {
+          maxPt: 20.5,
+          minPt: 12.5,
+          lineHeight: 1.16,
+          isBold: true,
+        }),
+        color: '0B1B4A',
+        bold: true,
+        wrap: true,
+        fit: 'shrink',
+        valign: 'middle',
+        margin: [0, 0, 0, 0],
+      });
+
+      const hasRightPanel = Boolean(slideImageUri || cleanVisualCue);
+      const bulletW = hasRightPanel ? 5.65 : 8.82;
+      const bulletInnerW = bulletW - 0.36;
+      const bulletInnerH = 3.00;
+      const isPlainList = isQuestion || isAnswerKey;
+      const maxBulletPt = isPlainList ? 12.5 : cleanBullets.length > 4 ? 12 : 13.5;
+      const paraSpace = isPlainList
+        ? cleanBullets.length > 3 ? 5 : 8
+        : cleanBullets.length > 5 ? 3 : 5.5;
+      const bulletFont = fitFontSizeForBox(cleanBullets, bulletInnerW, bulletInnerH, {
+        maxPt: maxBulletPt,
+        minPt: 8.5,
+        lineHeight: 1.26,
+        paraSpaceAfterPt: paraSpace,
+        hasBullets: !isPlainList,
+      });
+
+      // Use explicit breakLine on every paragraph except the last so PptxGenJS emits valid separate <a:p> nodes
+      const bulletItems = cleanBullets.map((b, idx) => ({
         text: b,
         options: {
-          bullet: !isQuestion && !isAnswerKey,
+          bullet: !isPlainList,
+          breakLine: idx < cleanBullets.length - 1,
+          fontFace: FONT,
           fontSize: bulletFont,
           color: '1E293B',
-          paraSpaceAfter: isQuestion || isAnswerKey ? 9 : 7,
+          paraSpaceAfter: paraSpace,
         },
       }));
+
       if (bulletItems.length) {
         slide.addShape(pres.ShapeType.roundRect, {
-          x: 0.58, y: 1.38, w: bulletW, h: 3.25,
+          x: 0.58, y: 1.34, w: bulletW, h: 3.26,
           fill: { color: 'FFFFFF' },
           line: { color: meta?.boxLine || 'E2E8F0', width: 1 },
           rectRadius: 0.08,
         });
         slide.addText(bulletItems, {
-          x: 0.76, y: 1.54, w: bulletW - 0.36, h: 2.95, valign: 'top',
+          x: 0.76,
+          y: 1.46,
+          w: bulletInnerW,
+          h: bulletInnerH,
+          valign: 'top',
+          wrap: true,
+          fit: 'shrink',
+          margin: [2, 2, 2, 2],
         });
       }
 
       if (hasRightPanel) {
         slide.addShape(pres.ShapeType.roundRect, {
-          x: 6.45, y: 1.38, w: 2.95, h: 3.25,
+          x: 6.45, y: 1.34, w: 2.95, h: 3.26,
           fill: { color: meta?.boxBg || 'FFFFFF' },
           line: { color: meta?.boxLine || 'CBD5E1', width: 1 },
           rectRadius: 0.1,
@@ -1078,68 +1456,138 @@ export async function buildPptxBuffer(
         if (slideImageUri) {
           slide.addImage({
             data: slideImageUri,
-            x: 6.57, y: 1.5, w: 2.71, h: 2.02,
-            sizing: { type: 'cover', w: 2.71, h: 2.02 },
+            x: 6.57, y: 1.44, w: 2.71, h: 1.98,
+            sizing: { type: 'contain', w: 2.71, h: 1.98 },
           });
-          if (slideData.visualCue) {
-            slide.addText(slideData.visualCue.slice(0, 140), {
-              x: 6.6, y: 3.6, w: 2.65, h: 0.92, fontSize: 9.2, color: '334155', valign: 'top',
-            });
-          } else {
-            slide.addText(
-              isQuestion ? 'Think carefully and discuss with your class!' : isAnswerKey ? 'Compare with your answers!' : slideData.title,
-              {
-                x: 6.6, y: 3.65, w: 2.65, h: 0.75, fontSize: 9.5, color: '334155', italic: true, valign: 'top',
-              }
-            );
-          }
+          const captionText =
+            cleanVisualCue ||
+            (isQuestion
+              ? 'Think carefully and discuss with your class!'
+              : isAnswerKey
+                ? 'Compare with your answers!'
+                : cleanTitle);
+          slide.addText(captionText, {
+            x: 6.59,
+            y: 3.48,
+            w: 2.67,
+            h: 1.04,
+            fontFace: FONT,
+            fontSize: fitFontSizeForBox([captionText], 2.67, 1.04, {
+              maxPt: 9.2,
+              minPt: 7,
+              lineHeight: 1.2,
+            }),
+            color: '334155',
+            italic: !cleanVisualCue,
+            valign: 'top',
+            wrap: true,
+            fit: 'shrink',
+            margin: [1, 2, 1, 2],
+          });
         } else {
           slide.addText(
             isQuestion ? 'CLASS DISCUSSION TIP' : isAnswerKey ? 'TEACHER NOTE' : 'VISUAL IDEA',
             {
-              x: 6.65, y: 1.58, w: 2.55, h: 0.28, fontSize: 9, color: accent, bold: true,
+              x: 6.65,
+              y: 1.54,
+              w: 2.55,
+              h: 0.28,
+              fontFace: FONT,
+              fontSize: 9,
+              color: accent,
+              bold: true,
+              margin: [0, 0, 0, 0],
             }
           );
-          slide.addText(slideData.visualCue || '', {
-            x: 6.65, y: 1.92, w: 2.55, h: 2.5, fontSize: 11, color: '334155', valign: 'top',
+          slide.addText(cleanVisualCue, {
+            x: 6.65,
+            y: 1.88,
+            w: 2.55,
+            h: 2.56,
+            fontFace: FONT,
+            fontSize: fitFontSizeForBox([cleanVisualCue], 2.55, 2.56, {
+              maxPt: 11,
+              minPt: 7.5,
+              lineHeight: 1.24,
+            }),
+            color: '334155',
+            valign: 'top',
+            wrap: true,
+            fit: 'shrink',
+            margin: [1, 2, 1, 2],
           });
         }
       }
 
       const takeawayText =
-        slideData.takeaway ||
+        cleanTakeaway ||
         (isQuestion ? 'Think carefully! Answers are revealed on the Answer Key slides at the end.' : '');
       if (takeawayText) {
+        const fullTakeaway = `${isQuestion ? 'Reminder' : isAnswerKey ? 'Check' : 'Key Takeaway'}: ${takeawayText}`;
         slide.addShape(pres.ShapeType.rect, {
-          x: 0.58, y: 4.78, w: 8.82, h: 0.44, fill: { color: meta?.boxBg || 'E0F2FE' },
+          x: 0.58, y: 4.71, w: 8.82, h: 0.51, fill: { color: meta?.boxBg || 'E0F2FE' },
         });
-        slide.addText(
-          `${isQuestion ? 'Reminder' : isAnswerKey ? 'Check' : 'Key Takeaway'}: ${takeawayText}`,
-          {
-            x: 0.76, y: 4.84, w: 8.46, h: 0.32, fontSize: 11, color: '0B1B4A', bold: true,
-          }
-        );
+        slide.addText(fullTakeaway, {
+          x: 0.74,
+          y: 4.75,
+          w: 8.50,
+          h: 0.43,
+          fontFace: FONT,
+          fontSize: fitFontSizeForBox([fullTakeaway], 8.50, 0.43, {
+            maxPt: 10.5,
+            minPt: 7.5,
+            lineHeight: 1.18,
+            isBold: true,
+          }),
+          color: '0B1B4A',
+          bold: true,
+          wrap: true,
+          fit: 'shrink',
+          valign: 'middle',
+          margin: [0, 0, 0, 0],
+        });
       }
 
       // Consistent company brand footer on every slide
-      slide.addText(
-        `NATTON SkillX Junior  ·  ${subjectName}${lesson.chapterName ? `  ·  ${lesson.chapterName.slice(0, 48)}` : ''}`,
-        {
-          x: 0.6, y: 5.31, w: 7.4, h: 0.24, fontSize: 8.5, color: '64748B',
-        }
-      );
-      slide.addText(`${slideData.slideNumber} / ${ppt.slides.length}`, {
-        x: 8.2, y: 5.31, w: 1.2, h: 0.24, fontSize: 8.5, color: '64748B', align: 'right',
+      const footerText = `NATTON SkillX Junior  ·  ${safeSubject}${safeChapter ? `  ·  ${safeChapter}` : ''}`;
+      slide.addText(footerText, {
+        x: 0.6,
+        y: 5.30,
+        w: 7.55,
+        h: 0.25,
+        fontFace: FONT,
+        fontSize: fitFontSizeForBox([footerText], 7.55, 0.25, {
+          maxPt: 8.5,
+          minPt: 6.5,
+        }),
+        color: '64748B',
+        wrap: false,
+        fit: 'shrink',
+        valign: 'middle',
+        margin: [0, 0, 0, 0],
+      });
+      slide.addText(`${slideNum} / ${totalSlides}`, {
+        x: 8.25,
+        y: 5.30,
+        w: 1.15,
+        h: 0.25,
+        fontFace: FONT,
+        fontSize: 8.5,
+        color: '64748B',
+        align: 'right',
+        valign: 'middle',
+        margin: [0, 0, 0, 0],
       });
     }
 
-    if (slideData.speakerNotes) {
-      slide.addNotes(slideData.speakerNotes);
+    if (cleanNotes) {
+      slide.addNotes(cleanNotes);
     }
   }
 
   const out = await pres.write({ outputType: 'nodebuffer' });
-  return Buffer.from(out as Uint8Array);
+  const rawBuffer = Buffer.from(out as Uint8Array);
+  return await deduplicatePptxMedia(rawBuffer);
 }
 
 export function buildVideoScriptText(lesson: ExportLesson, video: ExportVideo, className: string, subjectName: string): string {
