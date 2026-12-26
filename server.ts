@@ -9,6 +9,7 @@ import {
   buildAssignmentPdfBuffer,
   buildLessonZipBuffer,
   buildPptxBuffer,
+  buildQuizPdfBuffer,
   buildTheoryPdfBuffer,
   buildWeeklyWorksheetPdfBuffer,
 } from './server/exporters.ts';
@@ -460,12 +461,37 @@ app.post('/api/export/theory-pdf', async (req, res) => {
   }
 });
 
+app.post('/api/export/quiz-pdf', async (req, res) => {
+  try {
+    const {
+      lesson,
+      includeAnswers = false,
+      className = 'Class 4',
+      subjectName = 'Artificial Intelligence',
+    } = req.body || {};
+    if (!lesson || !lesson.title) {
+      res.status(400).json({ error: 'Lesson data is required.' });
+      return;
+    }
+    const withAnswers = Boolean(includeAnswers);
+    const buf = buildQuizPdfBuffer(lesson, String(className), String(subjectName), withAnswers);
+    const suffix = withAnswers ? 'Quiz_Questions_and_Answers.pdf' : 'Quiz_Questions.pdf';
+    const file = safeDownloadName(`Day_${lesson.dayNumber}_${lesson.title}_${suffix}`);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${file}"`);
+    res.send(buf);
+  } catch (err) {
+    handleApiError(res, err, 'Failed to export quiz PDF.');
+  }
+});
+
 app.post('/api/export/assignment-pdf', async (req, res) => {
   try {
     const {
       lesson,
       assignment,
       answerKey = null,
+      includeQuestionsWithAnswers = false,
       className = 'Class 4',
       subjectName = 'Artificial Intelligence',
     } = req.body || {};
@@ -473,8 +499,20 @@ app.post('/api/export/assignment-pdf', async (req, res) => {
       res.status(400).json({ error: 'Lesson and assignment data are required.' });
       return;
     }
-    const buf = buildAssignmentPdfBuffer(lesson, assignment, String(className), String(subjectName), answerKey);
-    const suffix = answerKey ? 'Answer_Key.pdf' : 'Assignment.pdf';
+    const withQA = Boolean(includeQuestionsWithAnswers && answerKey);
+    const buf = buildAssignmentPdfBuffer(
+      lesson,
+      assignment,
+      String(className),
+      String(subjectName),
+      answerKey,
+      withQA
+    );
+    const suffix = answerKey
+      ? withQA
+        ? 'Assignment_Questions_and_Answers.pdf'
+        : 'Answer_Key.pdf'
+      : 'Assignment_Questions.pdf';
     const file = safeDownloadName(`Day_${lesson.dayNumber}_${lesson.title}_${suffix}`);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${file}"`);
@@ -532,6 +570,7 @@ app.post('/api/export/lesson-zip', async (req, res) => {
       assignment = null,
       answerKey = null,
       video = null,
+      includeQuizAnswers = false,
     } = req.body || {};
     if (!lesson || !lesson.title) {
       res.status(400).json({ error: 'Lesson data is required.' });
@@ -545,6 +584,7 @@ app.post('/api/export/lesson-zip', async (req, res) => {
       assignment,
       answerKey,
       video,
+      includeQuizAnswers: Boolean(includeQuizAnswers),
     });
     const file = safeDownloadName(`Day_${lesson.dayNumber}_${lesson.title}_Bundle.zip`);
     res.setHeader('Content-Type', 'application/zip');

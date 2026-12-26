@@ -172,6 +172,13 @@ interface ExportLesson {
   takeaways?: string[];
   recap?: string[];
   thinkAboutIt?: string[];
+  quizQuestions?: Array<{
+    id?: string;
+    question: string;
+    options: string[];
+    correctIndex: number;
+    explanation?: string;
+  }>;
 }
 
 interface ExportPpt {
@@ -368,20 +375,20 @@ export function buildTheoryPdfBuffer(
   return Buffer.from(doc.output('arraybuffer'));
 }
 
-export function buildAssignmentPdfBuffer(
+export function buildQuizPdfBuffer(
   lesson: ExportLesson,
-  assignment: ExportAssignment,
   className: string,
   subjectName: string,
-  answerKey?: ExportAnswerKey | null
+  includeAnswers = false
 ): Buffer {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-  const yRef = { y: 40 };
-
   const logoDataUri = getCompanyLogoDataUri();
+  const yRef = { y: 42 };
+  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+
   doc.setFillColor(11, 27, 74);
   doc.rect(0, 0, 210, 34, 'F');
-  doc.setFillColor(0, 168, 232);
+  doc.setFillColor(includeAnswers ? 241 : 251, includeAnswers ? 90 : 176, includeAnswers ? 41 : 59);
   doc.rect(0, 32.5, 210, 1.5, 'F');
   if (logoDataUri) {
     doc.setFillColor(255, 255, 255);
@@ -391,7 +398,136 @@ export function buildAssignmentPdfBuffer(
   doc.setTextColor(125, 211, 252);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text(`NATTON SKILLX JUNIOR  |  ${answerKey ? 'TEACHER ANSWER KEY' : 'DAILY ASSIGNMENT'}`, 16, 12);
+  doc.text(
+    `NATTON SKILLX JUNIOR  |  ${includeAnswers ? 'QUIZ: QUESTIONS + ANSWERS' : 'QUIZ: QUESTIONS ONLY'}`,
+    16,
+    12
+  );
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14.5);
+  doc.text(`Day ${lesson.dayNumber}: ${(lesson.title || 'Quick Quiz').slice(0, 44)}`, 16, 23);
+
+  doc.setTextColor(71, 85, 105);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  const questions = lesson.quizQuestions || [];
+  addWrappedText(
+    doc,
+    `${className} · ${subjectName} · Total Questions: ${questions.length}`,
+    16,
+    yRef,
+    178
+  );
+
+  if (!includeAnswers) {
+    yRef.y += 2;
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(16, yRef.y, 178, 12);
+    doc.setFontSize(9.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Student Name: _________________________   Date: ______________   Score: _____ / ' + questions.length, 20, yRef.y + 7.5);
+    yRef.y += 18;
+  } else {
+    yRef.y += 2;
+  }
+
+  addSectionHeader(doc, includeAnswers ? 'Quiz Questions & Answer Key' : 'Multiple Choice Questions', yRef);
+
+  if (questions.length === 0) {
+    addWrappedText(doc, 'No quiz questions have been generated for this lesson yet.', 16, yRef, 178);
+  } else {
+    questions.forEach((q, idx) => {
+      if (yRef.y > 250) {
+        doc.addPage();
+        yRef.y = 20;
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(11, 27, 74);
+      doc.setFontSize(10.5);
+      addWrappedText(doc, `Q${idx + 1}. ${q.question}`, 16, yRef, 178);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+
+      (q.options || []).forEach((opt, oIdx) => {
+        const isCorrect = includeAnswers && oIdx === q.correctIndex;
+        const letter = letters[oIdx] || String(oIdx + 1);
+        if (isCorrect) {
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(21, 128, 61);
+          addWrappedText(doc, `   [CORRECT] ${letter}) ${opt}`, 16, yRef, 174);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(30, 41, 59);
+        } else {
+          doc.setTextColor(51, 65, 85);
+          addWrappedText(doc, `   ${includeAnswers ? '  ' : '( ) '} ${letter}) ${opt}`, 16, yRef, 174);
+        }
+      });
+
+      if (includeAnswers) {
+        const ansLetter = letters[q.correctIndex] || String((q.correctIndex ?? 0) + 1);
+        const ansText = q.options?.[q.correctIndex] ?? '';
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(21, 128, 61);
+        addWrappedText(doc, `   Answer: ${ansLetter}) ${ansText}`, 16, yRef, 174);
+        if (q.explanation) {
+          doc.setFont('helvetica', 'italic');
+          doc.setTextColor(71, 85, 105);
+          addWrappedText(doc, `   Explanation: ${q.explanation}`, 16, yRef, 174);
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(30, 41, 59);
+      }
+      yRef.y += 4;
+    });
+  }
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `NATTON SkillX Junior · Day ${lesson.dayNumber} · ${includeAnswers ? 'Quiz (Questions + Answers)' : 'Quiz (Questions Only)'}`,
+      16,
+      289
+    );
+    doc.text(`Page ${i} of ${pageCount}`, 194, 289, { align: 'right' });
+  }
+
+  return Buffer.from(doc.output('arraybuffer'));
+}
+
+export function buildAssignmentPdfBuffer(
+  lesson: ExportLesson,
+  assignment: ExportAssignment,
+  className: string,
+  subjectName: string,
+  answerKey?: ExportAnswerKey | null,
+  includeQuestionsWithAnswers = false
+): Buffer {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const yRef = { y: 40 };
+
+  const logoDataUri = getCompanyLogoDataUri();
+  doc.setFillColor(11, 27, 74);
+  doc.rect(0, 0, 210, 34, 'F');
+  doc.setFillColor(answerKey ? 241 : 0, answerKey ? 90 : 168, answerKey ? 41 : 232);
+  doc.rect(0, 32.5, 210, 1.5, 'F');
+  if (logoDataUri) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(149, 5, 45, 22, 2.5, 2.5, 'F');
+    doc.addImage(logoDataUri, 'PNG', 151, 6, 41, 20);
+  }
+  doc.setTextColor(125, 211, 252);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  const headerTag = answerKey
+    ? includeQuestionsWithAnswers
+      ? 'ASSIGNMENT: QUESTIONS + ANSWERS'
+      : 'TEACHER ANSWER KEY'
+    : 'ASSIGNMENT: QUESTIONS ONLY';
+  doc.text(`NATTON SKILLX JUNIOR  |  ${headerTag}`, 16, 12);
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(14.5);
   doc.text(`Day ${lesson.dayNumber}: ${lesson.title.slice(0, 44)}`, 16, 23);
@@ -401,7 +537,21 @@ export function buildAssignmentPdfBuffer(
   doc.setFontSize(10);
   addWrappedText(doc, `${className} · ${subjectName} · Difficulty: ${assignment.difficulty || 'Standard'}`, 16, yRef, 178);
 
-  if (answerKey) {
+  const answerById = new Map<string, { section: string; answer: string; explanation?: string }>();
+  if (answerKey?.answers?.length) {
+    for (const item of answerKey.answers) {
+      answerById.set(String(item.questionId || '').trim().toLowerCase(), item);
+    }
+  }
+
+  const groups: Array<[string, Array<{ id: string; prompt: string; hint?: string }> | undefined]> = [
+    ['A. Remember', assignment.remember],
+    ['B. Understand', assignment.understand],
+    ['C. Apply', assignment.apply],
+    ['D. Think', assignment.think],
+  ];
+
+  if (answerKey && !includeQuestionsWithAnswers) {
     addSectionHeader(doc, 'Answer Key', yRef);
     for (const item of answerKey.answers || []) {
       doc.setFont('helvetica', 'bold');
@@ -418,25 +568,82 @@ export function buildAssignmentPdfBuffer(
       addWrappedText(doc, answerKey.gradingNotes, 16, yRef, 178);
     }
   } else {
-    const groups: Array<[string, Array<{ id: string; prompt: string; hint?: string }> | undefined]> = [
-      ['A. Remember', assignment.remember],
-      ['B. Understand', assignment.understand],
-      ['C. Apply', assignment.apply],
-      ['D. Think', assignment.think],
-    ];
+    if (!answerKey) {
+      yRef.y += 2;
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(16, yRef.y, 178, 11);
+      doc.setFontSize(9.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text('Student Name: ___________________________   Class: __________   Date: ____________', 20, yRef.y + 7);
+      yRef.y += 16;
+    }
+
+    const matchedIds = new Set<string>();
     for (const [label, qs] of groups) {
       if (!qs?.length) continue;
       addSectionHeader(doc, label, yRef);
       for (const q of qs) {
+        if (yRef.y > 258) {
+          doc.addPage();
+          yRef.y = 20;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(11, 27, 74);
         addWrappedText(doc, `${q.id}. ${q.prompt}`, 16, yRef, 178);
-        if (q.hint) {
+        doc.setFont('helvetica', 'normal');
+        if (q.hint && !answerKey) {
           doc.setTextColor(100, 116, 139);
           addWrappedText(doc, `   Hint: ${q.hint}`, 16, yRef, 174);
           doc.setTextColor(30, 41, 59);
         }
-        yRef.y += 8;
+        if (answerKey && includeQuestionsWithAnswers) {
+          const key = String(q.id || '').trim().toLowerCase();
+          const ans = answerById.get(key);
+          if (ans) {
+            matchedIds.add(key);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(21, 128, 61);
+            addWrappedText(doc, `   Answer: ${ans.answer}`, 16, yRef, 174);
+            if (ans.explanation) {
+              doc.setFont('helvetica', 'italic');
+              doc.setTextColor(71, 85, 105);
+              addWrappedText(doc, `   Note: ${ans.explanation}`, 16, yRef, 174);
+            }
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(30, 41, 59);
+          }
+          yRef.y += 4;
+        } else {
+          yRef.y += 8;
+        }
       }
     }
+
+    if (answerKey && includeQuestionsWithAnswers) {
+      const extras = (answerKey.answers || []).filter(
+        (item) => !matchedIds.has(String(item.questionId || '').trim().toLowerCase())
+      );
+      if (extras.length > 0) {
+        addSectionHeader(doc, 'Additional Answer Key Notes', yRef);
+        for (const item of extras) {
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(11, 27, 74);
+          addWrappedText(doc, `[${item.questionId}] ${item.section}`, 16, yRef, 178);
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(21, 128, 61);
+          addWrappedText(doc, `   Answer: ${item.answer}`, 16, yRef, 174);
+          if (item.explanation) {
+            doc.setFont('helvetica', 'italic');
+            doc.setTextColor(71, 85, 105);
+            addWrappedText(doc, `   Note: ${item.explanation}`, 16, yRef, 174);
+          }
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(30, 41, 59);
+          yRef.y += 3;
+        }
+      }
+    }
+
     if (assignment.creativeActivity) {
       addSectionHeader(doc, 'E. Creative Activity', yRef);
       doc.setFont('helvetica', 'bold');
@@ -445,6 +652,25 @@ export function buildAssignmentPdfBuffer(
       addWrappedText(doc, assignment.creativeActivity.instructions, 16, yRef, 178);
       addWrappedText(doc, `Deliverable: ${assignment.creativeActivity.deliverable}`, 16, yRef, 178);
     }
+
+    if (answerKey && includeQuestionsWithAnswers && answerKey.gradingNotes) {
+      addSectionHeader(doc, 'Grading Guidance', yRef);
+      addWrappedText(doc, answerKey.gradingNotes, 16, yRef, 178);
+    }
+  }
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `NATTON SkillX Junior · Day ${lesson.dayNumber} · ${headerTag}`,
+      16,
+      289
+    );
+    doc.text(`Page ${i} of ${pageCount}`, 194, 289, { align: 'right' });
   }
 
   return Buffer.from(doc.output('arraybuffer'));
@@ -945,12 +1171,26 @@ export async function buildLessonZipBuffer(params: {
   assignment?: ExportAssignment | null;
   answerKey?: ExportAnswerKey | null;
   video?: ExportVideo | null;
+  includeQuizAnswers?: boolean;
 }): Promise<Buffer> {
   const zip = new JSZip();
   const slug = `Day_${params.lesson.dayNumber}_${params.lesson.title.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 40)}`;
 
   const theoryPdf = buildTheoryPdfBuffer(params.lesson, params.className, params.subjectName);
   zip.file(`${slug}_Theory.pdf`, theoryPdf);
+
+  if (params.lesson.quizQuestions?.length) {
+    zip.file(
+      `${slug}_Quiz_Questions.pdf`,
+      buildQuizPdfBuffer(params.lesson, params.className, params.subjectName, false)
+    );
+    if (params.includeQuizAnswers) {
+      zip.file(
+        `${slug}_Quiz_Questions_and_Answers.pdf`,
+        buildQuizPdfBuffer(params.lesson, params.className, params.subjectName, true)
+      );
+    }
+  }
 
   if (params.ppt?.slides?.length) {
     const pptxBuf = await buildPptxBuffer(params.lesson, params.ppt, params.className, params.subjectName);
@@ -963,9 +1203,10 @@ export async function buildLessonZipBuffer(params: {
       params.assignment,
       params.className,
       params.subjectName,
-      null
+      null,
+      false
     );
-    zip.file(`${slug}_Assignment.pdf`, assignmentPdf);
+    zip.file(`${slug}_Assignment_Questions.pdf`, assignmentPdf);
 
     if (params.answerKey?.answers?.length) {
       const answerPdf = buildAssignmentPdfBuffer(
@@ -973,9 +1214,10 @@ export async function buildLessonZipBuffer(params: {
         params.assignment,
         params.className,
         params.subjectName,
-        params.answerKey
+        params.answerKey,
+        true
       );
-      zip.file(`${slug}_Answer_Key.pdf`, answerPdf);
+      zip.file(`${slug}_Assignment_Questions_and_Answers.pdf`, answerPdf);
     }
   }
 

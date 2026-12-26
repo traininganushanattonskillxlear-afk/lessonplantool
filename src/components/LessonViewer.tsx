@@ -39,6 +39,7 @@ import {
   downloadAssignmentPdf,
   downloadLessonZip,
   downloadPptxDeck,
+  downloadQuizPdf,
   downloadTheoryPdf,
   downloadWeeklyWorksheetPdf,
 } from '../lib/apiClient.ts';
@@ -782,6 +783,7 @@ export function LessonViewer({
               assignment,
               answerKey: isStaff ? answerKey : null,
               video,
+              includeQuizAnswers: isStaff,
             }))}
             disabled={Boolean(downloading)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
@@ -1550,14 +1552,34 @@ export function LessonViewer({
                   </div>
                   <h2 className="font-display text-2xl font-bold text-[#0B1B4A]">Quick Quiz</h2>
                 </div>
-                {typeof progress?.score === 'number' && (
-                  <div className="text-right">
-                    <div className="text-xs text-slate-500">Best Saved Score</div>
-                    <div className="font-display text-2xl font-bold text-emerald-700 tabular-nums">
-                      {progress.score}%
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => void runDownload('quiz-q-pdf', () => downloadQuizPdf(lesson, classNameLabel, subjectNameLabel, false))}
+                    disabled={Boolean(downloading)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-[#0B1B4A] rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                  >
+                    {downloading === 'quiz-q-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    Quiz Questions PDF
+                  </button>
+                  {isStaff && (
+                    <button
+                      onClick={() => void runDownload('quiz-qa-pdf', () => downloadQuizPdf(lesson, classNameLabel, subjectNameLabel, true))}
+                      disabled={Boolean(downloading)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
+                    >
+                      {downloading === 'quiz-qa-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      Quiz + Answers PDF
+                    </button>
+                  )}
+                  {typeof progress?.score === 'number' && (
+                    <div className="text-right pl-2">
+                      <div className="text-[11px] text-slate-500">Best Score</div>
+                      <div className="font-display text-lg font-bold text-emerald-700 tabular-nums leading-tight">
+                        {progress.score}%
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
 
               <div className="space-y-6">
@@ -2394,12 +2416,12 @@ export function LessonViewer({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={() => void runDownload('assign-pdf', () => downloadAssignmentPdf(lesson, assignment, classNameLabel, subjectNameLabel, null))}
+                    onClick={() => void runDownload('assign-pdf', () => downloadAssignmentPdf(lesson, assignment, classNameLabel, subjectNameLabel, null, false))}
                     disabled={Boolean(downloading)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-[#0B1B4A] rounded-lg hover:bg-slate-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-[#0B1B4A] rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    Assignment PDF
+                    {downloading === 'assign-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    Assignment Questions PDF
                   </button>
                   {isStaff && answerKey && (
                     <>
@@ -2411,10 +2433,12 @@ export function LessonViewer({
                         {showAnswerKey ? 'Hide Answer Key' : 'View Answer Key'}
                       </button>
                       <button
-                        onClick={() => void runDownload('key-pdf', () => downloadAssignmentPdf(lesson, assignment, classNameLabel, subjectNameLabel, answerKey))}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                        onClick={() => void runDownload('key-pdf', () => downloadAssignmentPdf(lesson, assignment, classNameLabel, subjectNameLabel, answerKey, true))}
+                        disabled={Boolean(downloading)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
                       >
-                        Answer Key PDF
+                        {downloading === 'key-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                        Assignment + Answers PDF
                       </button>
                     </>
                   )}
@@ -2565,12 +2589,12 @@ export function LessonViewer({
                 </div>
                 {assignment && (
                   <button
-                    onClick={() => void runDownload('key-pdf-bottom', () => downloadAssignmentPdf(lesson, assignment, classNameLabel, subjectNameLabel, answerKey))}
+                    onClick={() => void runDownload('key-pdf-bottom', () => downloadAssignmentPdf(lesson, assignment, classNameLabel, subjectNameLabel, answerKey, true))}
                     disabled={Boolean(downloading)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Answer Key PDF
+                    Assignment + Answers PDF
                   </button>
                 )}
               </div>

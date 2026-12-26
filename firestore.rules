@@ -36,11 +36,14 @@ service cloud.firestore {
     }
 
     function isBootstrapSuperAdmin() {
-      return isVerified()
+      return request.auth != null
+        && request.auth.token.email_verified == true
         && 'email' in request.auth.token
         && request.auth.token.email is string
         && (
-          request.auth.token.email.lower() == 'traininganushanattonskillxlear@gmail.com'
+          request.auth.token.email == 'traininganushanattonskillxlear@gmail.com'
+          || request.auth.token.email == 'juniornattonskillx@gmail.com'
+          || request.auth.token.email.lower() == 'traininganushanattonskillxlear@gmail.com'
           || request.auth.token.email.lower() == 'juniornattonskillx@gmail.com'
         );
     }
@@ -191,42 +194,25 @@ service cloud.firestore {
         && data.classId is string && isValidId(data.classId)
         && data.subjectId is string && isValidId(data.subjectId)
         && data.chapterId is string && isValidId(data.chapterId)
-        && isOptString(data, 'syllabusId', 128)
-        && isOptString(data, 'chapterName', 240)
-        && isOptInt(data, 'chapterNumber', 1, 500)
-        && isOptString(data, 'topicId', 128)
-        && isOptString(data, 'topicName', 280)
-        && isOptString(data, 'subtopic', 320)
         && data.dayNumber is int && data.dayNumber >= 1 && data.dayNumber <= 1000
-        && isOptString(data, 'scheduledDate', 120)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
-        && isOptString(data, 'learningObjective', 1200)
-        && isOptString(data, 'hook', 3000)
-        && isOptString(data, 'story', 8000)
-        && isOptString(data, 'thinkingQuestion', 1500)
-        && isOptString(data, 'conceptIntro', 3000)
-        && isOptString(data, 'definition', 3000)
-        && isOptString(data, 'simplerExplanation', 4000)
-        && isOptString(data, 'detailedExplanation', 32000)
-        && isOptList(data, 'keyFeatures', 25)
-        && isOptList(data, 'examples', 25)
-        && isOptString(data, 'analogy', 4000)
-        && isOptList(data, 'applications', 25)
-        && isOptList(data, 'misconceptions', 20)
-        && isOptList(data, 'keyTerms', 30)
-        && isOptList(data, 'takeaways', 25)
-        && isOptList(data, 'recap', 25)
-        && isOptList(data, 'thinkAboutIt', 15)
-        && (!('practicalActivity' in data) || data.practicalActivity is map)
-        && isOptList(data, 'quizQuestions', 20)
         && data.status in ['draft', 'generating', 'ready', 'published', 'updated']
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
+        && (!('chapterNumber' in data) || (data.chapterNumber is int && data.chapterNumber >= 1 && data.chapterNumber <= 500))
         && (!('pptStatus' in data) || data.pptStatus in ['pending', 'ready'])
         && (!('videoStatus' in data) || data.videoStatus in ['pending', 'ready'])
         && (!('assignmentStatus' in data) || data.assignmentStatus in ['pending', 'ready'])
-        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
-        && isOptString(data, 'updatedBy', 128)
-        && isOptString(data, 'updatedByName', 160)
+        && (!('practicalActivity' in data) || data.practicalActivity is map)
         && (!('qualityReport' in data) || data.qualityReport is map)
+        && (!('keyFeatures' in data) || (data.keyFeatures is list && data.keyFeatures.size() <= 25))
+        && (!('examples' in data) || (data.examples is list && data.examples.size() <= 25))
+        && (!('applications' in data) || (data.applications is list && data.applications.size() <= 25))
+        && (!('misconceptions' in data) || (data.misconceptions is list && data.misconceptions.size() <= 20))
+        && (!('keyTerms' in data) || (data.keyTerms is list && data.keyTerms.size() <= 30))
+        && (!('takeaways' in data) || (data.takeaways is list && data.takeaways.size() <= 25))
+        && (!('recap' in data) || (data.recap is list && data.recap.size() <= 25))
+        && (!('thinkAboutIt' in data) || (data.thinkAboutIt is list && data.thinkAboutIt.size() <= 15))
+        && (!('quizQuestions' in data) || (data.quizQuestions is list && data.quizQuestions.size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

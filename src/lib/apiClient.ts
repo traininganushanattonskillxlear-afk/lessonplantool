@@ -238,17 +238,43 @@ export async function downloadTheoryPdf(lesson: Lesson, className: string, subje
   );
 }
 
+export async function downloadQuizPdf(
+  lesson: Lesson,
+  className: string,
+  subjectName: string,
+  includeAnswers = false
+) {
+  return downloadBinary(
+    '/api/export/quiz-pdf',
+    { lesson, className, subjectName, includeAnswers },
+    `Day_${lesson.dayNumber}_${includeAnswers ? 'Quiz_Questions_and_Answers' : 'Quiz_Questions'}.pdf`
+  );
+}
+
 export async function downloadAssignmentPdf(
   lesson: Lesson,
   assignment: Assignment,
   className: string,
   subjectName: string,
-  answerKey?: AnswerKey | null
+  answerKey?: AnswerKey | null,
+  includeQuestionsWithAnswers = false
 ) {
+  const filename = answerKey
+    ? includeQuestionsWithAnswers
+      ? `Day_${lesson.dayNumber}_Assignment_Questions_and_Answers.pdf`
+      : `Day_${lesson.dayNumber}_Answer_Key.pdf`
+    : `Day_${lesson.dayNumber}_Assignment_Questions.pdf`;
   return downloadBinary(
     '/api/export/assignment-pdf',
-    { lesson, assignment, answerKey: answerKey ?? null, className, subjectName },
-    `Day_${lesson.dayNumber}_${answerKey ? 'Answer_Key' : 'Assignment'}.pdf`
+    {
+      lesson,
+      assignment,
+      answerKey: answerKey ?? null,
+      includeQuestionsWithAnswers,
+      className,
+      subjectName,
+    },
+    filename
   );
 }
 
@@ -302,6 +328,7 @@ export async function downloadLessonZip(params: {
   assignment?: Assignment | null;
   answerKey?: AnswerKey | null;
   video?: VideoContent | null;
+  includeQuizAnswers?: boolean;
 }) {
   return downloadBinary(
     '/api/export/lesson-zip',

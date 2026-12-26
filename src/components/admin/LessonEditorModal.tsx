@@ -445,6 +445,7 @@ export function LessonEditorModal({
                 assignment,
                 answerKey,
                 video,
+                includeQuizAnswers: true,
               }))}
               disabled={Boolean(busyAction)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-[#0B1B4A] hover:bg-slate-50 cursor-pointer"

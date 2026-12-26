@@ -15,8 +15,15 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { downloadLessonZip, downloadPptxDeck, downloadTheoryPdf } from '../lib/apiClient.ts';
 import {
+  downloadAssignmentPdf,
+  downloadLessonZip,
+  downloadPptxDeck,
+  downloadQuizPdf,
+  downloadTheoryPdf,
+} from '../lib/apiClient.ts';
+import {
+  fetchAnswerKey,
   fetchAssignment,
   fetchPptContent,
   fetchVideoContent,
@@ -260,18 +267,72 @@ export function StudentPortal({
     }
   };
 
+  const handleDownloadQuiz = async (lesson: Lesson, withAnswers: boolean) => {
+    setDownloadError(null);
+    setDownloadingId(`${withAnswers ? 'quizqa' : 'quizq'}_${lesson.id}`);
+    try {
+      if (!lesson.quizQuestions?.length) {
+        setDownloadError(`Quiz questions are not prepared for Day ${lesson.dayNumber} yet.`);
+        return;
+      }
+      const cls = classes.find((c) => c.id === lesson.classId)?.className || 'Class 4';
+      const sub = subjects.find((s) => s.id === lesson.subjectId)?.subjectName || 'AI';
+      await downloadQuizPdf(lesson, cls, sub, withAnswers);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Could not download Quiz PDF.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDownloadAssignment = async (lesson: Lesson, withAnswers: boolean) => {
+    setDownloadError(null);
+    setDownloadingId(`${withAnswers ? 'assignqa' : 'assignq'}_${lesson.id}`);
+    try {
+      const cls = classes.find((c) => c.id === lesson.classId)?.className || 'Class 4';
+      const sub = subjects.find((s) => s.id === lesson.subjectId)?.subjectName || 'AI';
+      const [assignment, answerKey] = await Promise.all([
+        fetchAssignment(lesson.id),
+        withAnswers && isStaff ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (!assignment) {
+        setDownloadError(`Assignment is not prepared for Day ${lesson.dayNumber} yet.`);
+        return;
+      }
+      if (withAnswers && !answerKey) {
+        setDownloadError(`Answer key is not available for Day ${lesson.dayNumber} yet.`);
+        return;
+      }
+      await downloadAssignmentPdf(lesson, assignment, cls, sub, withAnswers ? answerKey : null, withAnswers);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Could not download Assignment PDF.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const handleDownloadBundle = async (lesson: Lesson) => {
     setDownloadError(null);
     setDownloadingId(`zip_${lesson.id}`);
     try {
       const cls = classes.find((c) => c.id === lesson.classId)?.className || 'Class 4';
       const sub = subjects.find((s) => s.id === lesson.subjectId)?.subjectName || 'AI';
-      const [ppt, assignment, video] = await Promise.all([
+      const [ppt, assignment, video, answerKey] = await Promise.all([
         fetchPptContent(lesson.id).catch(() => null),
         fetchAssignment(lesson.id).catch(() => null),
         fetchVideoContent(lesson.id).catch(() => null),
+        isStaff ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
       ]);
-      await downloadLessonZip({ lesson, className: cls, subjectName: sub, ppt, assignment, video });
+      await downloadLessonZip({
+        lesson,
+        className: cls,
+        subjectName: sub,
+        ppt,
+        assignment,
+        answerKey: isStaff ? answerKey : null,
+        video,
+        includeQuizAnswers: isStaff,
+      });
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'Could not download complete lesson ZIP.');
     } finally {
@@ -878,7 +939,7 @@ export function StudentPortal({
           <div className="px-6 py-4 border-b border-slate-100">
             <h1 className="font-display text-xl font-bold text-[#0B1B4A]">Lesson Downloads</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Download Theory PDFs, Classroom PPTX Decks, or Complete Lesson ZIP packs.
+              Download Theory PDFs, Quiz PDFs (Questions only{isStaff ? ' & Questions + Answers' : ''}), Assignment PDFs (Questions only{isStaff ? ' & Questions + Answers' : ''}), PPTX Decks, or Complete ZIP packs.
             </p>
             {downloadError && (
               <div className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">
@@ -891,7 +952,7 @@ export function StudentPortal({
           ) : (
             <div className="divide-y divide-slate-100">
               {currentLessons.map((l) => (
-                <div key={l.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+                <div key={l.id} className="px-6 py-4 flex flex-col gap-3">
                   <div>
                     <div className="font-mono text-xs text-[#0284C7] tabular-nums">Day {l.dayNumber}</div>
                     <div className="font-medium text-[#0B1B4A]">{l.title}</div>
@@ -905,6 +966,42 @@ export function StudentPortal({
                       {downloadingId === `pdf_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                       Theory PDF
                     </button>
+                    <button
+                      onClick={() => void handleDownloadQuiz(l, false)}
+                      disabled={downloadingId === `quizq_${l.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-amber-300 text-amber-900 bg-amber-50 rounded-lg hover:bg-amber-100 cursor-pointer disabled:opacity-60"
+                    >
+                      {downloadingId === `quizq_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      Quiz (Questions)
+                    </button>
+                    {isStaff && (
+                      <button
+                        onClick={() => void handleDownloadQuiz(l, true)}
+                        disabled={downloadingId === `quizqa_${l.id}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#F15A29]/40 text-[#F15A29] bg-orange-50 rounded-lg hover:bg-orange-100 cursor-pointer disabled:opacity-60"
+                      >
+                        {downloadingId === `quizqa_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                        Quiz (Q + Answers)
+                      </button>
+                    )}
+                    <button
+                      onClick={() => void handleDownloadAssignment(l, false)}
+                      disabled={downloadingId === `assignq_${l.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 text-[#0B1B4A] rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                    >
+                      {downloadingId === `assignq_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
+                      Assignment (Questions)
+                    </button>
+                    {isStaff && (
+                      <button
+                        onClick={() => void handleDownloadAssignment(l, true)}
+                        disabled={downloadingId === `assignqa_${l.id}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-emerald-300 text-emerald-800 bg-emerald-50 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-60"
+                      >
+                        {downloadingId === `assignqa_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
+                        Assignment (Q + Answers)
+                      </button>
+                    )}
                     <button
                       onClick={() => void handleDownloadPptx(l)}
                       disabled={downloadingId === `ppt_${l.id}`}

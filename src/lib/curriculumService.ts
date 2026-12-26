@@ -162,9 +162,30 @@ function validateLessonPayloadForRules(payload: Record<string, unknown>, docId: 
       issues.push(`invalidList:${k}`);
     }
   }
+  if ('chapterNumber' in payload && (typeof payload.chapterNumber !== 'number' || !Number.isInteger(payload.chapterNumber) || payload.chapterNumber < 1 || payload.chapterNumber > 500)) {
+    issues.push(`invalidInt:chapterNumber`);
+  }
+  for (const k of ['pptStatus', 'videoStatus', 'assignmentStatus']) {
+    if (k in payload && payload[k] !== 'pending' && payload[k] !== 'ready') {
+      issues.push(`invalidFlag:${k}:${String(payload[k])}`);
+    }
+  }
+  for (const k of ['practicalActivity', 'qualityReport']) {
+    if (k in payload && (!payload[k] || typeof payload[k] !== 'object' || Array.isArray(payload[k]))) {
+      issues.push(`invalidMap:${k}`);
+    }
+  }
   const approxBytes = estimateJsonBytes(payload);
   if (approxBytes > 950000) issues.push(`payloadTooLarge:${approxBytes}`);
   return issues;
+}
+
+function toPlainJson<T>(val: T): T {
+  try {
+    return JSON.parse(JSON.stringify(val)) as T;
+  } catch {
+    return val;
+  }
 }
 
 async function refreshAuthTokenClaims(): Promise<{
@@ -303,15 +324,15 @@ function sanitizeLessonPayload(
   ];
   for (const [k, max] of optLists) {
     if (Array.isArray(data[k])) {
-      out[k] = deepStripUndefined(clampArray(data[k], max));
+      out[k] = toPlainJson(deepStripUndefined(clampArray(data[k], max)));
     }
   }
 
   if (data.practicalActivity && typeof data.practicalActivity === 'object' && !Array.isArray(data.practicalActivity)) {
-    out.practicalActivity = deepStripUndefined(data.practicalActivity);
+    out.practicalActivity = toPlainJson(deepStripUndefined(data.practicalActivity));
   }
   if (data.qualityReport && typeof data.qualityReport === 'object' && !Array.isArray(data.qualityReport)) {
-    out.qualityReport = deepStripUndefined(data.qualityReport);
+    out.qualityReport = toPlainJson(deepStripUndefined(data.qualityReport));
   }
 
   for (const k of ['pptStatus', 'videoStatus', 'assignmentStatus']) {
@@ -837,18 +858,31 @@ export async function saveLesson(
           } catch (healErr) {
             const healCode = (healErr as { code?: string } | null)?.code;
             if (healCode !== 'permission-denied' || !hadTimestamp) throw healErr;
-            // Final self-heal: refresh createdAt to serverTimestamp if legacy timestamp failed equality
+            // Final self-heal 1: refresh createdAt to serverTimestamp if legacy timestamp failed equality
             console.warn('[saveLesson] Retrying self-heal setDoc with fresh createdAt', {
               lessonId: id,
               healCode,
               tokenDiag,
             });
             step = 'self_heal_fresh_createdAt_setDoc';
-            await setDoc(ref, {
-              ...cleanMerged,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            try {
+              await setDoc(ref, {
+                ...cleanMerged,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } catch (freshErr) {
+              const freshCode = (freshErr as { code?: string } | null)?.code;
+              if (freshCode !== 'permission-denied') throw freshErr;
+              // Final self-heal 2: write only the sanitized incoming payload without any legacy fields
+              step = 'self_heal_sanitized_only_setDoc';
+              diagPayload = sanitized;
+              await setDoc(ref, {
+                ...sanitized,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         }
       }
@@ -896,12 +930,22 @@ export async function saveLesson(
     if (!tokenDiag) {
       tokenDiag = await refreshAuthTokenClaims().catch(() => null);
     }
+    let userDocRole: string | null = null;
+    if (auth.currentUser) {
+      try {
+        const uSnap = await getDoc(doc(db, 'users', auth.currentUser.uid));
+        userDocRole = uSnap.exists() ? String((uSnap.data() as { role?: unknown }).role ?? 'missing') : 'doc_missing';
+      } catch {
+        userDocRole = 'read_error';
+      }
+    }
     const ruleFailures = validateLessonPayloadForRules(diagPayload, id);
     console.warn('[saveLesson] Write failed', {
       lessonId: id,
       step,
       docExists,
       tokenDiag,
+      userDocRole,
       ruleFailures,
       code: (error as { code?: string } | null)?.code,
       message: error instanceof Error ? error.message : String(error),
@@ -910,11 +954,13 @@ export async function saveLesson(
     handleFirestoreError(error, OperationType.WRITE, currentPath, {
       step,
       docExists,
+      userDocRole,
       tokenEmailVerified: tokenDiag?.tokenEmailVerified ?? null,
       tokenHasEmail: tokenDiag?.tokenHasEmail ?? null,
       emailLowerMatchesBootstrap: tokenDiag?.emailLowerMatchesBootstrap ?? null,
       ruleFailures,
       approxBytes: estimateJsonBytes(diagPayload),
+      payloadKeys: Object.keys(diagPayload),
     });
   }
 }
